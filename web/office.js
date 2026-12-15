@@ -1,41 +1,20 @@
-// Pixel office. Spike art: characters are drawn from tiny pixel maps in code.
-// Phase 2 swaps these for a CC0 sprite pack; the mapping from state to picture stays.
-const W = 320;
-const H = 180;
-const SCALE = 3;
+// Pixel office: one room per active project, one desk per agent.
+// Art: Kenney's CC0 Roguelike Characters and Roguelike Indoor packs (web/sprites).
+// If the sheets fail to load, a code-drawn fallback is used so the view still works.
 
-// 12x14 seated character. h hair, s skin, k eyes/shoes, c shirt, p trousers.
-const BODY = [
-  '....hhhh....',
-  '...hhhhhh...',
-  '...hsssshh..',
-  '...sksskss..',
-  '...ssssss...',
-  '....ssss....',
-  '..cccccccc..',
-  '.cccccccccc.',
-];
-const ARMS = {
-  down: ['.cccccccccc.', '.sccccccccs.', '.s.cccccc.s.', '...cccccc...', '...pppppp...', '...pp..pp...'],
-  typeA: ['.cccccccccc.', '.cccccccccc.', 'ss.cccccc...', '...cccccc.ss', '...pppppp...', '...pp..pp...'],
-  typeB: ['.cccccccccc.', '.cccccccccc.', '...cccccc.ss', 'ss.cccccc...', '...pppppp...', '...pp..pp...'],
-};
-// Raised hand: replace the right side of the top rows.
-const HAND_UP = ['..........ss', '..........sc', '..........cc'];
-
-const SHIRTS = ['#4aa3ff', '#ff7a59', '#3ccf8e', '#c084fc', '#ffd166', '#f472b6', '#22d3ee', '#a3e635'];
-const HAIR = ['#2b1d14', '#5a3b22', '#d9a441', '#1f2937', '#7c2d12', '#e5e7eb'];
-const SKIN = ['#f1c7a3', '#d9a07a', '#a86b46', '#7a4a2c'];
+const ROOM_W = 208;
+const ROOM_H = 174;
+const GAP = 8;
+const CELL = 52; // desk cell width
+const PER_ROW = 4;
+const HEADER = 14;
+const WALL = 28;
+const MAX_ROOMS = 6;
+const WALK_MS = 1800;
 
 const hash = (s) => [...String(s)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
 
-const SCREEN = {
-  edit: '#4aa3ff',
-  read: '#ffd166',
-  term: '#0f1a12',
-  agent: '#c084fc',
-  idle: '#2a2f3a',
-};
+const SCREEN = { edit: '#4aa3ff', read: '#ffd166', term: '#0f1a12', agent: '#c084fc', idle: '#2a2f3a' };
 function screenKind(tool) {
   if (!tool) return 'idle';
   if (/^(Edit|Write|MultiEdit|NotebookEdit)$/.test(tool.name)) return 'edit';
@@ -45,36 +24,98 @@ function screenKind(tool) {
   return 'edit';
 }
 
+// "backend-design:component-architect" -> "component-arc…" so labels never overlap.
+export function roleLabel(role) {
+  const t = (role ?? 'agent').split(':').pop();
+  return t.length > 13 ? `${t.slice(0, 12)}…` : t;
+}
+
+// Rooms that get drawn: the busiest first, at most MAX_ROOMS, then a "+N more" tile.
+export function pickRooms(rooms) {
+  const score = (r) => r.workers.reduce((n, w) => n + (w.status === 'waiting' ? 3 : w.status === 'working' ? 2 : 1), 0);
+  const sorted = [...rooms].sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
+  return { shown: sorted.slice(0, MAX_ROOMS), hidden: sorted.slice(MAX_ROOMS) };
+}
+
+// Desk slots inside a room: leads on the first row, sub-agents on the two rows below.
+function slots(workers) {
+  const leads = workers.filter((w) => w.isLead).slice(0, PER_ROW);
+  const agents = workers.filter((w) => !leads.includes(w));
+  const placed = [];
+  const row = (list, r) => list.forEach((w, c) => {
+    const x0 = (ROOM_W - list.length * CELL) / 2;
+    placed.push({ w, x: Math.round(x0 + c * CELL + 10), y: HEADER + WALL + 14 + r * 40 });
+  });
+  row(leads, 0);
+  const fit = agents.slice(0, PER_ROW * 2);
+  row(fit.slice(0, PER_ROW), 1);
+  row(fit.slice(PER_ROW), 2);
+  return { placed, extra: agents.length - fit.length };
+}
+
 export class Office {
   constructor(canvas, onPick) {
     this.canvas = canvas;
+    canvas.office = this; // lets tests find a character's position
     this.ctx = canvas.getContext('2d');
     this.px = document.createElement('canvas');
-    this.px.width = W;
-    this.px.height = H;
     this.p = this.px.getContext('2d');
-    this.room = null;
+    this.rooms = [];
+    this.hidden = [];
     this.hits = [];
+    this.focus = null;
     this.paused = false;
     this.reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
     this.onPick = onPick;
+    this.prev = new Map(); // worker key -> last drawn place, for the walk to the door
+    this.leaving = [];
+    this.art = null;
+    this.loadArt();
     canvas.addEventListener('click', (e) => this.click(e));
-    canvas.addEventListener('keydown', (e) => {
-      if ((e.key === 'Enter' || e.key === ' ') && this.room) {
-        e.preventDefault();
-        onPick({ sessionId: this.room.id, workerId: 'lead' });
-      }
-    });
+    new ResizeObserver(() => this.layout()).observe(canvas.parentElement);
     const loop = (t) => {
-      if (!this.paused) this.draw(this.reduced ? 0 : t);
+      if (!this.paused && !this.reduced && !canvas.closest('[hidden]')) this.draw(t);
       requestAnimationFrame(loop);
     };
     requestAnimationFrame(loop);
   }
 
-  setRoom(room) {
-    this.room = room;
-    if (this.paused || this.reduced) this.draw(0);
+  async loadArt() {
+    try {
+      const map = await (await fetch('/sprites/sprites.json')).json();
+      const load = (src) => new Promise((ok, fail) => {
+        const img = new Image();
+        img.onload = () => ok(img);
+        img.onerror = fail;
+        img.src = `/sprites/${src}`;
+      });
+      const [people, indoor] = await Promise.all([load(map.sheets.people), load(map.sheets.indoor)]);
+      this.art = { map, people, indoor };
+    } catch {
+      this.art = null; // fallback drawing
+    }
+    this.canvas.dataset.art = this.art ? 'sprites' : 'fallback';
+    this.draw(0);
+  }
+
+  setRooms(rooms) {
+    const { shown, hidden } = pickRooms(rooms);
+    const now = performance.now();
+    const keep = new Set(shown.flatMap((r) => r.workers.map((w) => w.key)));
+    if (!this.reduced && !this.paused) {
+      for (const [key, was] of this.prev) {
+        // A worker who left a room that is still on screen walks to that room's door.
+        if (!keep.has(key) && shown.some((r) => r.name === was.room)) this.leaving.push({ ...was, key, t0: now });
+      }
+    }
+    this.rooms = shown;
+    this.hidden = hidden;
+    this.layout();
+  }
+
+  setFocus(key) {
+    this.focus = key;
+    this.draw(0);
   }
 
   togglePause() {
@@ -82,154 +123,222 @@ export class Office {
     return this.paused;
   }
 
+  layout() {
+    const n = this.rooms.length + (this.hidden.length ? 1 : 0);
+    const cssW = this.canvas.parentElement.clientWidth || 800;
+    this.cols = Math.max(1, Math.min(n || 1, 3, Math.floor(cssW / 380) || 1));
+    this.rows = Math.max(1, Math.ceil((n || 1) / this.cols));
+    const W = this.cols * ROOM_W + (this.cols - 1) * GAP;
+    const H = this.rows * ROOM_H + (this.rows - 1) * GAP;
+    this.scale = Math.max(2, Math.round((cssW * (devicePixelRatio || 1)) / W));
+    if (this.px.width !== W || this.px.height !== H) {
+      this.px.width = W;
+      this.px.height = H;
+    }
+    if (this.canvas.width !== W * this.scale || this.canvas.height !== H * this.scale) {
+      this.canvas.width = W * this.scale;
+      this.canvas.height = H * this.scale;
+    }
+    this.W = W;
+    this.H = H;
+    this.draw(0);
+  }
+
   click(e) {
     const r = this.canvas.getBoundingClientRect();
-    const x = ((e.clientX - r.left) / r.width) * W;
-    const y = ((e.clientY - r.top) / r.height) * H;
+    const x = ((e.clientX - r.left) / r.width) * this.W;
+    const y = ((e.clientY - r.top) / r.height) * this.H;
     const hit = this.hits.find((h) => x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h);
-    if (hit) this.onPick(hit);
+    if (hit) this.onPick(hit.worker);
+  }
+
+  roomOrigin(i) {
+    return [(i % this.cols) * (ROOM_W + GAP), Math.floor(i / this.cols) * (ROOM_H + GAP)];
   }
 
   draw(t) {
+    if (!this.W) return;
     const p = this.p;
     p.imageSmoothingEnabled = false;
-    this.drawRoom(p);
+    p.clearRect(0, 0, this.W, this.H);
     this.hits = [];
-    const labels = [];
-    const room = this.room;
-    if (room) {
-      const workers = [{ ...room.lead, status: room.leadStatus ?? room.status, type: 'lead', isLead: true }, ...room.agents.filter((a) => a.status !== 'ended').slice(0, 10)];
-      workers.forEach((w, i) => {
-        const [dx, dy] = deskPos(i);
-        this.drawWorker(p, w, dx, dy, t, room);
-        this.hits.push({ x: dx, y: dy - 16, w: 30, h: 30, sessionId: room.id, workerId: w.isLead ? 'lead' : w.id });
-        labels.push({ x: dx + 14, y: dy + 17, text: w.isLead ? 'lead' : roleLabel(w.type), status: w.status });
-      });
-      const here = room.agents.filter((a) => a.status !== 'ended').length;
-      if (here > 10) labels.push({ x: 300, y: 172, text: `+${here - 10} more`, status: 'idle' });
+    const texts = [];
+    const placesNow = new Map();
+
+    this.rooms.forEach((room, i) => {
+      const [ox, oy] = this.roomOrigin(i);
+      this.drawRoomShell(p, ox, oy, room);
+      texts.push({ x: ox + 4, y: oy + 10, text: room.name, align: 'left', size: 7, color: '#e6e8ec', max: 140 });
+      if (room.spendUsd != null) texts.push({ x: ox + ROOM_W - 4, y: oy + 10, text: `${fmtUsd(room.spendUsd)} spent`, align: 'right', size: 6, color: '#a3acba' });
+      const { placed, extra } = slots(room.workers);
+      for (const { w, x, y } of placed) {
+        this.drawDesk(p, ox + x, oy + y, w, t);
+        this.hits.push({ x: ox + x, y: oy + y - 15, w: 32, h: 31, worker: w });
+        placesNow.set(w.key, { room: room.name, x: ox + x, y: oy + y, look: w, door: [ox + ROOM_W - 26, oy + HEADER + WALL - 16] });
+        texts.push({ x: ox + x + 16, y: oy + y + 22, text: w.isLead ? 'lead' : roleLabel(w.role), align: 'center', size: 6,
+          color: w.status === 'waiting' ? '#ffb020' : w.status === 'working' ? '#9cd0ff' : '#c3c9d4', max: CELL - 2 });
+        if (this.focus === w.key) {
+          p.strokeStyle = '#5fb0ff';
+          p.lineWidth = 1;
+          p.strokeRect(ox + x - 2.5, oy + y - 17.5, 37, 43);
+        }
+      }
+      if (extra > 0) texts.push({ x: ox + ROOM_W - 4, y: oy + ROOM_H - 3, text: `+${extra} more at the back`, align: 'right', size: 6, color: '#a3acba' });
+    });
+
+    if (this.hidden.length) {
+      const [ox, oy] = this.roomOrigin(this.rooms.length);
+      p.fillStyle = '#1a1d24';
+      p.fillRect(ox, oy, ROOM_W, ROOM_H);
+      p.strokeStyle = '#2c313b';
+      p.strokeRect(ox + 0.5, oy + 0.5, ROOM_W - 1, ROOM_H - 1);
+      texts.push({ x: ox + ROOM_W / 2, y: oy + 60, text: `+${this.hidden.length} more project${this.hidden.length > 1 ? 's' : ''}`, align: 'center', size: 9, color: '#e6e8ec' });
+      this.hidden.slice(0, 5).forEach((r, k) => texts.push({ x: ox + ROOM_W / 2, y: oy + 78 + k * 10, text: r.name, align: 'center', size: 6, color: '#a3acba', max: ROOM_W - 16 }));
     }
+
+    // Workers who just finished walk to the door and leave.
+    const now = performance.now();
+    this.leaving = this.leaving.filter((l) => now - l.t0 < WALK_MS);
+    for (const l of this.leaving) {
+      const k = (now - l.t0) / WALK_MS;
+      const x = l.x + 10 + (l.door[0] - l.x - 10) * k;
+      const y = l.y - 11 + (l.door[1] - l.y + 11) * k;
+      this.drawPerson(p, Math.round(x), Math.round(y - (Math.floor(now / 150) % 2)), l.look);
+    }
+    this.prev = placesNow;
+
+    if (!this.rooms.length) texts.push({ x: this.W / 2, y: this.H / 2, text: 'No active projects. Start Claude Code in any project.', align: 'center', size: 7, color: '#a3acba' });
 
     const c = this.ctx;
+    const s = this.scale;
     c.imageSmoothingEnabled = false;
     c.setTransform(1, 0, 0, 1, 0, 0);
-    c.drawImage(this.px, 0, 0, W * SCALE, H * SCALE);
-    c.font = '600 13px system-ui, sans-serif';
-    c.textAlign = 'center';
-    for (const l of labels) {
-      c.fillStyle = l.status === 'waiting' ? '#ffb020' : l.status === 'ended' ? '#6b7280' : '#e6e8ec';
-      c.fillText(l.text, l.x * SCALE, l.y * SCALE);
+    c.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    c.drawImage(this.px, 0, 0, this.W * s, this.H * s);
+    for (const l of texts) {
+      c.font = `600 ${l.size * s}px system-ui, sans-serif`;
+      c.textAlign = l.align;
+      c.fillStyle = l.color;
+      c.fillText(fit(c, l.text, l.max ? l.max * s : Infinity), l.x * s, l.y * s);
     }
-    c.textAlign = 'left';
-    c.fillStyle = '#e6e8ec';
-    c.font = '600 14px system-ui, sans-serif';
-    if (room) c.fillText(`${room.title || room.project || ''}${room.branch ? '  ·  ' + room.branch : ''}`.slice(0, 80), 10, 22);
-    else c.fillText('No sessions yet. Start Claude Code in any project.', 10, 22);
   }
 
-  drawRoom(p) {
-    // Wall, skirting, floor tiles, window, door.
+  tile(p, sheet, [col, row], x, y) {
+    const { tile, margin } = this.art.map;
+    p.drawImage(this.art[sheet], col * (tile + margin), row * (tile + margin), tile, tile, x, y, tile, tile);
+  }
+
+  drawRoomShell(p, ox, oy, room) {
+    // Name band, wall, skirting, wooden floor, window, door.
+    p.fillStyle = '#0f1115';
+    p.fillRect(ox, oy, ROOM_W, HEADER);
     p.fillStyle = '#2b3240';
-    p.fillRect(0, 0, W, 44);
+    p.fillRect(ox, oy + HEADER, ROOM_W, WALL);
     p.fillStyle = '#1e2430';
-    p.fillRect(0, 42, W, 3);
-    for (let y = 45; y < H; y += 12) for (let x = 0; x < W; x += 12) {
-      p.fillStyle = ((x + y) / 12) % 2 ? '#3a3226' : '#40372a';
-      p.fillRect(x, y, 12, 12);
+    p.fillRect(ox, oy + HEADER + WALL - 2, ROOM_W, 2);
+    for (let y = oy + HEADER + WALL, r = 0; y < oy + ROOM_H; y += 8, r++) {
+      const shift = r % 2 ? 0 : 16;
+      for (let x = ox - shift; x < ox + ROOM_W; x += 32) {
+        const x0 = Math.max(x, ox);
+        p.fillStyle = (x0 + r) % 3 ? '#433628' : '#403426';
+        p.fillRect(x0, y, Math.min(x + 31, ox + ROOM_W) - x0, 7);
+      }
+      p.fillStyle = '#3b3024';
+      p.fillRect(ox, y + 7, ROOM_W, 1);
     }
     p.fillStyle = '#9cc9ff';
-    p.fillRect(20, 12, 34, 20);
+    p.fillRect(ox + 86, oy + HEADER + 6, 30, 14);
     p.fillStyle = '#2b3240';
-    p.fillRect(36, 12, 2, 20);
-    p.fillRect(20, 21, 34, 2);
+    p.fillRect(ox + 100, oy + HEADER + 6, 2, 14);
     p.fillStyle = '#5b4632';
-    p.fillRect(284, 14, 22, 31);
+    p.fillRect(ox + ROOM_W - 26, oy + HEADER + 4, 16, WALL - 6);
     p.fillStyle = '#d1b07a';
-    p.fillRect(301, 30, 2, 2);
-    // Plant.
-    p.fillStyle = '#7a4a2c';
-    p.fillRect(262, 34, 8, 9);
-    p.fillStyle = '#3ccf8e';
-    p.fillRect(260, 26, 12, 9);
+    p.fillRect(ox + ROOM_W - 13, oy + HEADER + 15, 2, 2);
+    if (this.art) {
+      const ind = this.art.map.indoor;
+      const h = hash(room.name);
+      this.tile(p, 'indoor', ind.paintings[h % ind.paintings.length], ox + 40, oy + HEADER + 4);
+      this.tile(p, 'indoor', ind.plants[h % ind.plants.length], ox + 6, oy + HEADER + WALL - 14);
+    } else {
+      p.fillStyle = '#7a4a2c';
+      p.fillRect(ox + 8, oy + HEADER + WALL - 9, 8, 7);
+      p.fillStyle = '#3ccf8e';
+      p.fillRect(ox + 6, oy + HEADER + WALL - 17, 12, 9);
+    }
   }
 
-  drawWorker(p, w, dx, dy, t, room) {
-    const ended = w.status === 'ended';
-    const id = w.isLead ? room.id : w.id;
-    // Character (hidden when gone home).
-    if (!ended) {
-      const pal = {
-        h: HAIR[hash(id) % HAIR.length],
-        s: SKIN[hash(id + 's') % SKIN.length],
-        k: '#14161b',
-        c: w.isLead ? '#e6e8ec' : SHIRTS[hash(w.type ?? id) % SHIRTS.length],
-        p: '#374151',
-      };
-      const working = w.status === 'working';
-      const waiting = w.status === 'waiting';
-      const bob = !working && !waiting && t ? Math.floor(t / 800) % 2 : 0;
-      const arms = working ? (Math.floor(t / 180) % 2 ? ARMS.typeA : ARMS.typeB) : ARMS.down;
-      const rows = [...BODY, ...arms];
-      if (waiting) HAND_UP.forEach((r, i) => (rows[i] = rows[i].slice(0, 9) + r.slice(9)));
-      sprite(p, rows, pal, dx + 8, dy - 13 + bob);
-      if (waiting && (!t || Math.floor(t / 400) % 2)) bubble(p, dx + 20, dy - 27);
+  // Same role, same look; each session's lead wears the white shirt.
+  drawPerson(p, x, y, w) {
+    const seed = w.isLead ? w.sessionId : w.role ?? 'agent';
+    const h = hash(seed);
+    if (this.art) {
+      const pe = this.art.map.people;
+      this.tile(p, 'people', pe.skin[h % pe.skin.length], x, y);
+      this.tile(p, 'people', w.isLead ? pe.leadShirt : pe.shirts[h % pe.shirts.length], x, y);
+      this.tile(p, 'people', pe.hair[hash(seed + 'h') % pe.hair.length], x, y);
+      return;
     }
-    // Desk and monitor (drawn over the character's legs).
-    p.fillStyle = ended ? '#4b3f30' : '#7a5a3a';
-    p.fillRect(dx, dy, 30, 9);
-    p.fillStyle = '#5b4632';
-    p.fillRect(dx + 1, dy + 9, 3, 4);
-    p.fillRect(dx + 26, dy + 9, 3, 4);
+    p.fillStyle = ['#2b1d14', '#5a3b22', '#d9a441', '#1f2937'][h % 4];
+    p.fillRect(x + 4, y + 1, 8, 3);
+    p.fillStyle = ['#f1c7a3', '#d9a07a', '#a86b46'][h % 3];
+    p.fillRect(x + 4, y + 3, 8, 5);
+    p.fillStyle = w.isLead ? '#e6e8ec' : ['#4aa3ff', '#ff7a59', '#3ccf8e', '#c084fc', '#ffd166'][h % 5];
+    p.fillRect(x + 2, y + 8, 12, 7);
+  }
+
+  drawDesk(p, x, y, w, t) {
+    const working = w.status === 'working';
+    const waiting = w.status === 'waiting';
+    const idle = !working && !waiting;
+    // Chair, person (typing bob when working, leaning back when idle), desk, monitor.
+    if (this.art) this.tile(p, 'indoor', this.art.map.indoor.chair, x + 10, y - 13);
+    const bob = working && t ? Math.floor(t / 160) % 2 : 0;
+    this.drawPerson(p, x + 10, y - 11 - bob - (idle ? 2 : 0), w);
+    if (this.art) {
+      this.tile(p, 'indoor', this.art.map.indoor.deskLeft, x, y);
+      this.tile(p, 'indoor', this.art.map.indoor.deskRight, x + 16, y);
+    } else {
+      p.fillStyle = '#7a5a3a';
+      p.fillRect(x, y, 32, 12);
+      p.fillStyle = '#5b4632';
+      p.fillRect(x + 1, y + 12, 3, 4);
+      p.fillRect(x + 28, y + 12, 3, 4);
+    }
     p.fillStyle = '#14161b';
-    p.fillRect(dx + 1, dy - 8, 10, 8);
-    const kind = w.status === 'working' ? screenKind(w.lastTool) : 'idle';
+    p.fillRect(x + 2, y - 6, 10, 8);
+    const kind = working ? screenKind(w.lastTool) : 'idle';
     p.fillStyle = SCREEN[kind];
-    p.fillRect(dx + 2, dy - 7, 8, 5);
+    p.fillRect(x + 3, y - 5, 8, 5);
     if (kind === 'term') {
-      const tests = room.tests && w.isLead ? room.tests : null;
-      p.fillStyle = tests ? (tests.failed ? '#ff5d5d' : '#3ccf8e') : '#3ccf8e';
+      p.fillStyle = w.tests?.failed ? '#ff5d5d' : '#3ccf8e';
       const lines = t ? 1 + (Math.floor(t / 300) % 3) : 3;
-      for (let i = 0; i < lines; i++) p.fillRect(dx + 3, dy - 6 + i * 2, 3 + ((i * 3) % 4), 1);
+      for (let i = 0; i < lines; i++) p.fillRect(x + 4, y - 4 + i * 2, 3 + ((i * 3) % 4), 1);
     } else if (kind === 'edit' || kind === 'read') {
       p.fillStyle = kind === 'edit' ? '#dbeafe' : '#7c5c12';
-      p.fillRect(dx + 3, dy - 6, 5, 1);
-      p.fillRect(dx + 3, dy - 4, 4, 1);
+      p.fillRect(x + 4, y - 4, 5, 1);
+      p.fillRect(x + 4, y - 2, 4, 1);
     }
     p.fillStyle = '#14161b';
-    p.fillRect(dx + 5, dy - 1, 2, 1);
-    // Coffee when idle.
-    if (w.status === 'idle') {
+    p.fillRect(x + 6, y + 2, 2, 1);
+    if (idle) {
       p.fillStyle = '#e6e8ec';
-      p.fillRect(dx + 22, dy - 3, 3, 3);
+      p.fillRect(x + 26, y + 1, 3, 3);
       if (t && Math.floor(t / 600) % 2) {
         p.fillStyle = '#9aa3b2';
-        p.fillRect(dx + 23, dy - 6, 1, 2);
+        p.fillRect(x + 27, y - 2, 1, 2);
       }
     }
+    if (waiting) bubble(p, x + 26, y - 13 - (t ? Math.floor(t / 400) % 2 : 0));
   }
 }
 
-// "backend-design:component-architect" -> "component-archit…" so labels never overlap.
-function roleLabel(type) {
-  const t = (type ?? 'agent').split(':').pop();
-  return t.length > 16 ? `${t.slice(0, 15)}…` : t;
-}
+const fmtUsd = (n) => (n >= 100 ? `$${n.toFixed(0)}` : `$${n.toFixed(2)}`);
 
-function deskPos(i) {
-  if (i === 0) return [145, 70];
-  const j = i - 1;
-  const perRow = 5;
-  return [22 + (j % perRow) * 58, 112 + Math.floor(j / perRow) * 44];
-}
-
-function sprite(p, rows, pal, x, y) {
-  rows.forEach((row, ry) => {
-    for (let rx = 0; rx < row.length; rx++) {
-      const col = pal[row[rx]];
-      if (!col) continue;
-      p.fillStyle = col;
-      p.fillRect(x + rx, y + ry, 1, 1);
-    }
-  });
+function fit(c, text, max) {
+  if (c.measureText(text).width <= max) return text;
+  let s = text;
+  while (s.length > 1 && c.measureText(`${s}…`).width > max) s = s.slice(0, -1);
+  return `${s}…`;
 }
 
 function bubble(p, x, y) {

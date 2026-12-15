@@ -1,15 +1,14 @@
 // Board, inbox, cost, office and timeline. Plain DOM; no framework.
-import { Office } from './office.js';
+import { Office, pickRooms } from './office.js';
 
 const $ = (id) => document.getElementById(id);
 const UI_HEADERS = { 'x-crewroom-ui': '1' };
 let data = { sessions: [], hooks: { installed: false, command: '' } };
 let selected = null; // { sessionId, workerId }
-let roomId = null;
 let costRange = '30d';
 const announced = new Set();
 
-const office = new Office($('office-canvas'), (hit) => select(hit.sessionId, hit.workerId));
+const office = new Office($('office-canvas'), (w) => select(w.sessionId, w.workerId));
 
 // ---------- helpers ----------
 function el(tag, attrs = {}, ...kids) {
@@ -187,15 +186,42 @@ async function loadCost() {
 }
 
 // ---------- office ----------
-function renderOffice() {
-  if (!roomId || !data.sessions.some((s) => s.id === roomId)) roomId = data.sessions.find((s) => s.status !== 'ended')?.id ?? data.sessions[0]?.id ?? null;
-  $('room').replaceChildren(...data.sessions.slice(0, 40).map((s) => el('option', { value: s.id, selected: s.id === roomId }, `${label(s)} · ${statusText[s.status]}`)));
-  office.setRoom(data.sessions.find((s) => s.id === roomId) ?? null);
+// One room per project with an active session; desks for each lead and working sub-agent.
+function officeRooms() {
+  const rooms = new Map();
+  for (const s of data.sessions) {
+    if (s.status === 'ended' || !isActive(s)) continue;
+    const name = short(s.project);
+    if (!rooms.has(name)) rooms.set(name, { name, project: s.project, spendUsd: null, workers: [] });
+    const r = rooms.get(name);
+    if (s.costUsd != null) r.spendUsd = (r.spendUsd ?? 0) + s.costUsd;
+    r.workers.push({ key: `${s.id}:lead`, sessionId: s.id, workerId: 'lead', isLead: true, role: 'lead', status: s.leadStatus ?? s.status, lastTool: s.lead?.lastTool, tests: s.tests, title: label(s) });
+    for (const a of s.agents) {
+      if (a.status === 'ended') continue;
+      r.workers.push({ key: `${s.id}:${a.id}`, sessionId: s.id, workerId: a.id, isLead: false, role: a.type ?? 'sub-agent', status: a.status, lastTool: a.lastTool, title: label(s) });
+    }
+  }
+  return [...rooms.values()];
 }
-$('room').addEventListener('change', (e) => {
-  roomId = e.target.value;
-  renderOffice();
-});
+
+function renderOffice() {
+  const rooms = officeRooms();
+  office.setRooms(rooms);
+  const { shown, hidden } = pickRooms(rooms);
+  const item = (w) => el('li', {},
+    el('button', {
+      type: 'button', class: 'linklike', 'data-key': w.key,
+      onclick: () => select(w.sessionId, w.workerId),
+      onfocus: () => office.setFocus(w.key), onblur: () => office.setFocus(null),
+    }, w.isLead ? `Lead · ${w.title}` : w.role), ' ', el('span', { class: `pill ${w.status}` }, statusText[w.status] ?? w.status));
+  $('office-list').replaceChildren(
+    ...(rooms.length ? [] : [el('p', { class: 'muted' }, 'No active projects.')]),
+    ...shown.map((r) => el('div', { class: 'room' },
+      el('h3', {}, r.name, r.spendUsd != null ? el('span', { class: 'muted' }, `  ${fmtUsd(r.spendUsd)} spent`) : null),
+      el('ul', {}, ...r.workers.map(item)))),
+    ...(hidden.length ? [el('p', { class: 'muted' }, `Not drawn: ${hidden.map((r) => r.name).join(', ')}.`)] : []),
+  );
+}
 $('pause').addEventListener('click', (e) => {
   const paused = office.togglePause();
   e.currentTarget.setAttribute('aria-pressed', String(paused));
@@ -207,7 +233,6 @@ $('tl-filter').addEventListener('change', () => selected && loadTimeline());
 
 function select(sessionId, workerId) {
   selected = { sessionId, workerId };
-  roomId = sessionId;
   render();
   loadTimeline();
 }

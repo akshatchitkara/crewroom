@@ -45,6 +45,11 @@
   code { background: #0f1115; padding: 1px 5px; border-radius: 4px; font-size: 12px; word-break: break-all; }
   canvas { display: block; width: 100%; image-rendering: pixelated; cursor: pointer; border-radius: 4px; }
   .total { font-size: 28px; font-weight: 600; }
+  .linklike { background: none; border: 0; padding: 2px 0; color: var(--text); text-decoration: underline dotted; }
+  #office-list ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 16px; }
+  #office-list li { display: flex; gap: 8px; align-items: center; min-width: 0; }
+  #office-list li .linklike { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .list-h { margin-top: 16px; }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>
 </head>
@@ -91,10 +96,12 @@
 
     <section role="tabpanel" id="office" aria-labelledby="tab-office" class="panel" hidden>
       <div class="toolbar">
-        <label>Room <select id="room"></select></label>
         <button id="pause" type="button" aria-pressed="false">Pause animation</button>
+        <span class="muted">One room per active project. Click someone to open their timeline.</span>
       </div>
-      <canvas id="office-canvas" width="960" height="540" tabindex="0" aria-label="Pixel office for the chosen session. The Board tab has the same information as text."></canvas>
+      <canvas id="office-canvas" aria-hidden="true"></canvas>
+      <h2 id="office-list-h" class="list-h">Who is in the office</h2>
+      <div id="office-list" aria-labelledby="office-list-h"></div>
     </section>
   </div>
 

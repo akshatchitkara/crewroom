@@ -90,6 +90,53 @@ test('hook posts without the token, and import without the UI header, are refuse
   expect((await request.get('/api/state', { headers: { host: 'evil.example' } })).status()).toBe(421);
 });
 
+test('office: a room per project, sprites, and a keyboard list that opens timelines', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('tab', { name: 'Office' }).click();
+  await expect(page.locator('#office-canvas')).toHaveAttribute('data-art', 'sprites');
+  const list = page.locator('#office-list');
+  await expect(list.getByRole('heading')).toHaveText([/work\/shop/, /work\/blog/]);
+  await list.getByRole('button', { name: 'tester' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#tl-who')).toContainText('tester · Checkout redesign');
+  await expect(page.locator('#timeline')).toContainText('Read');
+});
+
+test('office: clicking a character opens its timeline', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('tab', { name: 'Office' }).click();
+  await expect(page.locator('#office-canvas')).toHaveAttribute('data-art', 'sprites');
+  const point = await page.locator('#office-canvas').evaluate((c: any) => {
+    const hit = c.office.hits.find((h: any) => h.worker.role === 'tester');
+    const r = c.getBoundingClientRect();
+    return { x: ((hit.x + hit.w / 2) / c.office.W) * r.width, y: ((hit.y + hit.h / 2) / c.office.H) * r.height };
+  });
+  await page.locator('#office-canvas').click({ position: point });
+  await expect(page.locator('#tl-who')).toContainText('tester · Checkout redesign');
+});
+
+test('office: needs-you shows in the office and the inbox together', async ({ page, request }) => {
+  await page.goto('/');
+  await page.getByRole('tab', { name: 'Office' }).click();
+  await hook(request, { session_id: 's-blog', hook_event_name: 'Notification', notification_type: 'permission_prompt', cwd: '/work/blog', message: 'Claude needs your permission to use Bash' });
+  const blog = page.locator('#office-list .room', { hasText: 'work/blog' });
+  await expect(blog.getByText('Needs you')).toBeVisible({ timeout: 1500 });
+  await expect(page.locator('#inbox-count')).toHaveText('(1)');
+  await hook(request, { session_id: 's-blog', hook_event_name: 'UserPromptSubmit', prompt: 'ok', prompt_id: 'bp3' });
+  await expect(blog.getByText('Needs you')).toHaveCount(0);
+});
+
+test('office: falls back to drawn sprites when the sheets cannot load', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.route('**/sprites/**', (r) => r.abort());
+  await page.goto('/');
+  await page.getByRole('tab', { name: 'Office' }).click();
+  await expect(page.locator('#office-canvas')).toHaveAttribute('data-art', 'fallback');
+  await expect(page.locator('#office-list').getByRole('button', { name: 'tester' })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 for (const tab of ['Board', 'Inbox', 'Cost', 'Office']) {
   test(`no accessibility violations: ${tab}`, async ({ page }) => {
     await page.goto('/');

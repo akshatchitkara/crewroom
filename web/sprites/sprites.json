@@ -1,0 +1,19 @@
+{
+  "source": "Kenney (www.kenney.nl): Roguelike Characters pack and Roguelike Indoor pack, CC0. Sheets are unmodified.",
+  "tile": 16,
+  "margin": 1,
+  "sheets": { "people": "people.png", "indoor": "indoor.png" },
+  "people": {
+    "skin": [[0, 0], [0, 1], [0, 2]],
+    "shirts": [[6, 0], [10, 0], [14, 0], [6, 5], [14, 5], [11, 0], [15, 0], [7, 5], [10, 5], [6, 8], [15, 5], [7, 0]],
+    "leadShirt": [10, 4],
+    "hair": [[19, 0], [20, 0], [21, 0], [22, 0], [23, 0], [24, 0], [25, 0], [26, 0], [19, 4], [20, 4], [21, 4], [22, 4], [19, 8], [20, 8], [21, 8], [22, 8]]
+  },
+  "indoor": {
+    "deskLeft": [0, 0],
+    "deskRight": [2, 0],
+    "chair": [1, 4],
+    "plants": [[16, 0], [17, 0]],
+    "paintings": [[19, 12], [19, 13], [19, 14]]
+  }
+}
