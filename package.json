@@ -1,13 +1,39 @@
 {
   "name": "crewroom",
-  "version": "0.0.0",
-  "private": true,
-  "description": "A local console that shows what your coding agents are doing, as a live board and a pixel-art office.",
+  "version": "0.1.0",
+  "description": "A local console that shows what Claude Code and its sub-agents are doing: a live board, a needs-you inbox, API-equivalent spend and a pixel-art office.",
+  "keywords": [
+    "claude-code",
+    "agents",
+    "sub-agents",
+    "monitoring",
+    "dashboard",
+    "hooks",
+    "pixel-art"
+  ],
+  "homepage": "https://github.com/akshatchitkara/crewroom#readme",
+  "bugs": {
+    "url": "https://github.com/akshatchitkara/crewroom/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/akshatchitkara/crewroom.git"
+  },
   "license": "MIT",
+  "author": "akshat",
   "type": "module",
   "engines": {
     "node": ">=22.18"
   },
+  "bin": {
+    "crewroom": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "web",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "start": "node src/cli.ts",
     "test": "node --test 'test/*.test.ts'",
@@ -24,14 +50,5 @@
     "@playwright/test": "^1.66.0",
     "@types/node": "^26.6.12",
     "typescript": "^7.0.2"
-  },
-  "bin": {
-    "crewroom": "dist/cli.js"
-  },
-  "files": [
-    "dist",
-    "web",
-    "README.md",
-    "LICENSE"
-  ]
+  }
 }

@@ -1,45 +1,67 @@
 # crewroom
 
-A local console that shows what your coding agents are doing: a live board, a timeline for each agent, a "needs you" inbox, spend, and a pixel-art office where your agents sit at their desks.
+A local console that shows what Claude Code and its sub-agents are doing. It has a live board, a timeline for each agent, a "needs you" inbox and API-equivalent spend. A pixel-art office shows each project as a room, with your agents at their desks.
 
-It works with Claude Code first. Other agent tools plug in through adapters later.
+![The office: one room per project, each agent at a desk](docs/images/office.png)
 
-> Status: early. Read-only: it never starts, stops or changes an agent. Nothing leaves your machine.
+> Status: early (0.1). Read-only: it never starts, stops or changes an agent. Nothing leaves your machine.
 
-## Try it
+## Start
 
 Needs Node 22.18 or newer.
 
 ```sh
-npm install
-npm start                 # http://127.0.0.1:4870, opens your browser
+npx crewroom          # http://127.0.0.1:4870, opens your browser
 ```
 
-It reads Claude Code transcripts from `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`), starting with the last 24 hours. Click **Import all history** to read the rest.
+It reads Claude Code transcripts from `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`), starting with the last 24 hours. Click **Import all history** to read the rest. Other options: `npx crewroom --port 4900`, `npx crewroom --no-open`, `npx crewroom import`.
 
-### Permission prompts in the inbox (optional)
+## Permission prompts in the inbox (optional)
 
-Transcripts do not show when Claude is waiting for your permission. A small hook does:
+Transcripts do not show when Claude is waiting for your permission, but a small hook does. Add it **one** of two ways.
+
+**As a Claude Code plugin (recommended).** crewroom never touches your settings file. Run this in Claude Code:
+
+```
+/plugin install crewroom-hooks --marketplace akshatchitkara/crewroom
+```
+
+On Claude Code older than 2.1.275, run `/plugin marketplace add akshatchitkara/crewroom` and then `/plugin install crewroom-hooks@crewroom`. To remove it, run `/plugin uninstall crewroom-hooks@crewroom`. The plugin sends events to the default port, 4870.
+
+**From the terminal.** This shows the change, asks first and writes a backup:
 
 ```sh
-npm start -- hooks install            # your user settings; shows the change and asks first
-npm start -- hooks install --scope project   # this folder only (.claude/settings.local.json)
-npm start -- hooks remove
+npx crewroom hooks install                   # your user settings
+npx crewroom hooks install --scope project   # this folder only (.claude/settings.local.json)
+npx crewroom hooks remove
 ```
 
-- The hook is one `curl` call: silent, with a 0.3 s cap, and it never fails.
+How the hook works:
+- It is one `curl` call: silent, capped at 0.3 s, and it never fails, so Claude Code is never slowed or blocked.
 - It runs only on Notification, PermissionRequest, SubagentStart, SubagentStop, SessionEnd and UserPromptSubmit. Ordinary tool calls are not hooked, so they cost nothing extra.
-- Your other hooks are kept, and a backup of the settings file is written first.
+- If both ways are installed, each event is still counted once.
+
+Claude Code sends the permission notification only after a dialog has waited a few seconds. A prompt you answer straight away may not show up.
 
 ## What you see
 
+![The board grouped by project, with the timeline of the selected session](docs/images/board.png)
+
 - **Board:** sessions grouped by project, with status, branch, model, agents working, tokens, spend and last activity.
 - **Timeline:** tool calls, files, commands, test results, blocked hooks and your prompts, for the lead or any sub-agent.
-- **Inbox:** permission prompts, questions and waits across all projects, oldest first.
+- **Inbox:** permission prompts, questions and waits across all projects, oldest first, with a copyable `claude --resume` command.
 - **Cost:** API-equivalent spend by project, model and agent role for today, 7 days, 30 days or all stored history. This is what the usage would cost at API prices, not your bill on a subscription.
   - Session totals come from Claude Code's own figures.
   - Spend per agent is an estimate from tokens.
-- **Office:** the chosen session's lead and sub-agents at their desks. The Board tab has the same information as text.
+- **Office:** a room for each active project.
+  - The lead sits at the head desk in a white shirt. Each sub-agent sits at a desk labelled with its role, and the same role always looks the same.
+  - What each character shows:
+    - typing: working
+    - "!": needs you
+    - coffee: idle
+    - walking out the door: finished
+  - Click anyone to open their timeline.
+  - A text list under the drawing gives the same information for keyboard and screen-reader users.
 
 ## Privacy
 
@@ -52,10 +74,19 @@ npm start -- hooks remove
 ## Development
 
 ```sh
+git clone https://github.com/akshatchitkara/crewroom && cd crewroom && npm install
+npm start            # run from source
 npm run verify       # type check + unit tests (synthetic data only)
 npm run e2e          # Playwright + axe; first run: npx playwright install chromium
 npm run build        # compile to dist/ (what npx runs)
-npm run spike:report # parse every local transcript, print counts per Claude Code version
 ```
 
-Design notes: [docs/spike-0.md](docs/spike-0.md), [docs/phase-1-plan.md](docs/phase-1-plan.md).
+Design notes: [spike](docs/spike-0.md), [phase 1](docs/phase-1-plan.md), [phase 2](docs/phase-2-plan.md).
+
+## Credits
+
+Office art: [Kenney](https://www.kenney.nl)'s Roguelike Characters and Roguelike Indoor packs, released under CC0. The licence files are in [web/sprites](web/sprites). Thank you, Kenney.
+
+## Licence
+
+MIT
