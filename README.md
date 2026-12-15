@@ -8,13 +8,24 @@ A local console that shows what Claude Code and its sub-agents are doing, and Co
 
 ## Start
 
-Needs Node 22.18 or newer.
+Needs Node 22.18 or newer. Works on macOS, Linux and Windows (each is tested in CI).
 
 ```sh
 npx crewroom          # http://127.0.0.1:4870, opens your browser
 ```
 
-It reads Claude Code transcripts from `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`), starting with the last 24 hours. The page opens straight away and fills in as that day is read; the terminal says when it is done. Click **Import all history** to read the rest. Other options: `npx crewroom --port 4900`, `npx crewroom --no-open`, `npx crewroom import`.
+It reads Claude Code transcripts from `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`), starting with the last 24 hours. The page opens straight away and fills in as that day is read; the terminal says when it is done. Click **Import all history** to read the rest.
+
+| Option | What it does |
+|---|---|
+| `--port N` or `CREWROOM_PORT=N` | Use another port (default 4870). |
+| `--no-open` | Don't open the browser. |
+| `CREWROOM_HOME=<folder>` | Keep crewroom's data somewhere other than `~/.crewroom`. |
+| `CREWROOM_BACKFILL_HOURS=N` | How much recent history to read at start (default 24). |
+| `CREWROOM_NO_RUNS=1` | Force [starting agents](#starting-agents-opt-in) off on this machine, whatever the config says. |
+| `--yes` or `-y` | Confirm a change without asking. Needed when not running in a terminal. |
+| `npx crewroom import` | Read all stored history into the database. |
+| `npx crewroom --help` | List every command. |
 
 ## Permission prompts in the inbox (optional)
 
@@ -26,13 +37,16 @@ Transcripts do not show when Claude is waiting for your permission, but a small 
 /plugin install crewroom-hooks --marketplace akshatchitkara/crewroom
 ```
 
-On Claude Code older than 2.1.275, run `/plugin marketplace add akshatchitkara/crewroom` and then `/plugin install crewroom-hooks@crewroom`. To remove it, run `/plugin uninstall crewroom-hooks@crewroom`. The plugin sends events to the default port, 4870.
+On Claude Code older than 2.1.275, run `/plugin marketplace add akshatchitkara/crewroom` and then `/plugin install crewroom-hooks@crewroom`. To remove it, run `/plugin uninstall crewroom-hooks@crewroom`.
+
+The plugin always sends events to port 4870 and reads its token from `~/.crewroom`. **If you use `--port` or `CREWROOM_HOME`, install from the terminal instead**, with the same port, e.g. `npx crewroom hooks install --port 4900`. Otherwise prompts never reach the Inbox, and nothing reports an error.
 
 **From the terminal.** This shows the change, asks first and writes a backup:
 
 ```sh
 npx crewroom hooks install                   # your user settings
 npx crewroom hooks install --scope project   # this folder only (.claude/settings.local.json)
+npx crewroom hooks install --port 4900       # if crewroom runs on another port
 npx crewroom hooks remove
 ```
 
@@ -67,6 +81,7 @@ Both show tokens but no dollar figure for now: Copilot is billed per request, an
 - **Timeline:** tool calls, files, commands, test results, blocked hooks and your prompts, for the lead or any sub-agent.
 - **Inbox:** permission prompts, questions and waits across all projects, oldest first, with a copyable `claude --resume` command.
 - **Cost:** API-equivalent spend by project, model and agent role for today, 7 days, 30 days or all stored history. This is what the usage would cost at API prices, not your bill on a subscription.
+  - A model that isn't in crewroom's checked price table (including a new Claude model ID) shows tokens but no dollar figure.
   - Session totals come from Claude Code's own figures.
   - Spend per agent is an estimate from tokens.
 - **Office:** a room for each active project.
@@ -110,14 +125,15 @@ To spot repeats, crewroom keeps each Bash command's program and subcommand (e.g.
 
 ## Starting agents (opt-in)
 
-crewroom can also start Claude Code agents for you, answer their permission prompts and stop them. This is **off** until you turn it on:
+crewroom can also start Claude Code agents for you, answer their permission prompts and stop them. It works with Claude Code only, version 2.1.302 or newer. It is **off** until you turn it on:
 
 ```sh
 npx crewroom runs on        # shows the change, asks, keeps a backup
+npx crewroom runs on --path /path/to/claude   # if claude is not on your PATH
 npx crewroom runs off       # turns it off and stops running agents
-npx crewroom runs limits --budget 2 --daily 10   # change the limits
+npx crewroom runs limits --budget 2 --daily 10   # also --max-concurrent N and --turns N
 npx crewroom runs stop-all  # stop every agent crewroom started
-npx crewroom audit          # what crewroom itself did
+npx crewroom audit          # what crewroom itself did (--days N, default 7)
 npx crewroom open           # reopen the page with its launch key
 ```
 
@@ -126,7 +142,7 @@ Then the Board has a **Start agent** button. You pick a folder (only ones you've
 What it runs: your own `claude -p` in that folder, with your own settings, CLAUDE.md, hooks and login. The prompt goes on stdin, not the command line. Started agents show up as normal sessions, labelled "started from crewroom", and count towards your usage or bill.
 
 What it never does:
-- It never passes bypass or auto mode, `--allowedTools`, `--add-dir`, `--bare`, `--mcp-config` or a system prompt. If your settings default to bypass or auto, it uses Manual instead.
+- It never passes bypass, auto or dontAsk mode, `--allowedTools`, `--add-dir`, `--bare`, `--mcp-config` or a system prompt. If your settings default to bypass or auto, it uses Manual instead.
 - It never adds allow rules or offers "always allow". Permission prompts from its agents appear in the Inbox with **Allow once** and **Deny**, and no answer in 10 minutes means no.
 - It never resumes a session that may still be open elsewhere: follow-ups are offered only after the agent's turn has ended.
 
@@ -138,12 +154,12 @@ crewroom can't answer a prompt that is waiting in your terminal or VS Code. Thos
 
 Limits (change them with `runs limits`): 2 agents at once, $5 and 100 steps per turn, $20 a day. These are estimates at API prices. **Stop** sends Ctrl-C, then stops the process after 10 s and kills it after 20 s. **Stop all** is in the header. Closing crewroom stops its agents too.
 
-Every action (start, follow-up, stop, allow, deny, timeout, turning it on or off, and the other CLI writes) is kept in an audit log for a year. The log keeps a prompt's length and a keyed hash, never its text. You can see it under **Actions** in the header or with `npx crewroom audit`. Needs Claude Code 2.1.302 or newer.
+Every action (start, follow-up, stop, allow, deny, timeout, turning it on or off, and the other CLI writes) is kept in an audit log for a year. The log keeps a prompt's length and a keyed hash, never its text. You can see it under **Actions** in the header or with `npx crewroom audit`.
 
 ## Privacy
 
 - Listens on 127.0.0.1 only. Requests with any other Host header are rejected, and hook posts need a token kept in a 0600 file.
-- Never reads request bodies or file contents. Tool output is read only to count tests, and is never stored.
+- Never reads file contents, or the copies of API requests that Claude Code saves in its transcripts. Tool output is read only to count tests, and is never stored.
 - Prompts are kept in full, with secrets hidden first; `.env` paths become `[secret file]`.
 - Data lives in `~/.crewroom/` (database mode 0600). Events older than 90 days are removed.
 - From `system` records it reads only compaction sizes and Stop-hook times (the hook script's file name, never its command line).
@@ -162,7 +178,7 @@ npm run e2e          # Playwright + axe; first run: npx playwright install chrom
 npm run build        # compile to dist/ (what npx runs)
 ```
 
-Design notes: [spike](docs/spike-0.md), [phase 1](docs/phase-1-plan.md), [phase 2](docs/phase-2-plan.md), [phase 3](docs/phase-3-plan.md), [phase 4](docs/phase-4-plan.md). Next: [phase 5](docs/phase-5-plan.md), starting agents from the console (opt-in, in progress).
+Design notes: [spike](docs/spike-0.md), [phase 1](docs/phase-1-plan.md), [phase 2](docs/phase-2-plan.md), [phase 3](docs/phase-3-plan.md), [phase 4](docs/phase-4-plan.md), [phase 5](docs/phase-5-plan.md) (starting agents, Claude Code only; Codex and Copilot deferred).
 
 ## Credits
 
