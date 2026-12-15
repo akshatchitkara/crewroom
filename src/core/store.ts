@@ -117,8 +117,11 @@ export class Store {
 
   /** The first request of each session's lead since ts: its size is the session's start-up context. */
   firstUsages(sinceTs: string): CrewEvent[] {
-    return (this.db.prepare(`SELECT json FROM events e WHERE kind = 'usage' AND agent IS NULL AND ts >= ?
-      AND rowid = (SELECT rowid FROM events WHERE session = e.session AND kind = 'usage' AND agent IS NULL ORDER BY ts, rowid LIMIT 1)`).all(sinceTs) as { json: string }[]).map((r) => JSON.parse(r.json));
+    // One pass over the lead's usage rows (a correlated sub-query here took minutes on a large store).
+    return (this.db.prepare(`SELECT json FROM (
+        SELECT json, ts, ROW_NUMBER() OVER (PARTITION BY session ORDER BY ts, rowid) AS n
+        FROM events WHERE kind = 'usage' AND agent IS NULL
+      ) WHERE n = 1 AND ts >= ? ORDER BY ts`).all(sinceTs) as { json: string }[]).map((r) => JSON.parse(r.json));
   }
 
   getOffset(path: string): number | undefined {
