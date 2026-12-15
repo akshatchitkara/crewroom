@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { CrewEvent } from './event.ts';
+import type { ActionRow } from '../runs.ts';
 
 export const RETENTION_DAYS = 90;
 
@@ -45,6 +46,13 @@ export class Store {
       CREATE INDEX IF NOT EXISTS events_ts ON events (ts);
       CREATE INDEX IF NOT EXISTS events_session ON events (session, ts);
       CREATE INDEX IF NOT EXISTS events_kind ON events (kind, ts);
+      CREATE TABLE IF NOT EXISTS actions (
+        ts TEXT NOT NULL,
+        action TEXT NOT NULL,
+        run TEXT, session TEXT, folder TEXT, tool TEXT, detail TEXT, mode TEXT, model TEXT,
+        result TEXT, cost_usd REAL, prompt_len INTEGER, prompt_hash TEXT
+      );
+      CREATE INDEX IF NOT EXISTS actions_ts ON actions (ts);
       CREATE TABLE IF NOT EXISTS file_offsets (
         path TEXT PRIMARY KEY,
         offset INTEGER NOT NULL,
@@ -132,6 +140,30 @@ export class Store {
       ) WHERE n = 1 AND ts >= ? ORDER BY ts`).all(sinceTs) as { json: string }[]).map((r) => JSON.parse(r.json));
   }
 
+  /** The audit log of what crewroom itself did (phase 5). Append-only from the app. */
+  addAction(a: ActionRow) {
+    this.db.prepare('INSERT INTO actions (ts, action, run, session, folder, tool, detail, mode, model, result, cost_usd, prompt_len, prompt_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(a.ts ?? new Date().toISOString(), a.action, a.run ?? null, a.session ?? null, a.folder ?? null, a.tool ?? null, a.detail ?? null, a.mode ?? null, a.model ?? null, a.result ?? null, a.costUsd ?? null, a.promptLen ?? null, a.promptHash ?? null);
+  }
+
+  /** Newest first. */
+  actions(sinceTs: string, limit = 500): ActionRow[] {
+    return (this.db.prepare('SELECT * FROM actions WHERE ts >= ? ORDER BY ts DESC, rowid DESC LIMIT ?').all(sinceTs, limit) as Record<string, any>[]).map((r) => ({
+      ts: r.ts, action: r.action, run: r.run ?? undefined, session: r.session ?? undefined, folder: r.folder ?? undefined, tool: r.tool ?? undefined, detail: r.detail ?? undefined,
+      mode: r.mode ?? undefined, model: r.model ?? undefined, result: r.result ?? undefined, costUsd: r.cost_usd ?? undefined, promptLen: r.prompt_len ?? undefined, promptHash: r.prompt_hash ?? undefined,
+    }));
+  }
+
+  /** What runs crewroom started have cost since ts (estimate, from their result lines). */
+  runSpendSince(sinceTs: string): number {
+    return Number((this.db.prepare("SELECT COALESCE(SUM(cost_usd), 0) AS s FROM actions WHERE action = 'run.exit' AND ts >= ?").get(sinceTs) as { s: number }).s);
+  }
+
+  /** Project folders seen in the owner's own prompts, newest first. */
+  knownFolders(): string[] {
+    return (this.db.prepare("SELECT json_extract(json, '$.session.project') AS p, MAX(ts) AS t FROM events WHERE kind = 'prompt' GROUP BY p HAVING p IS NOT NULL ORDER BY t DESC LIMIT 200").all() as { p: string }[]).map((r) => r.p);
+  }
+
   getOffset(path: string): number | undefined {
     const r = this.offsetGet.get(path) as { offset: number } | undefined;
     return r?.offset;
@@ -143,6 +175,8 @@ export class Store {
 
   prune(days = RETENTION_DAYS): number {
     const cutoff = new Date(Date.now() - days * 86_400_000).toISOString();
+    // The audit log is kept a year: it is the record of what crewroom did.
+    this.db.prepare('DELETE FROM actions WHERE ts < ?').run(new Date(Date.now() - 365 * 86_400_000).toISOString());
     return Number(this.db.prepare('DELETE FROM events WHERE ts < ?').run(cutoff).changes);
   }
 

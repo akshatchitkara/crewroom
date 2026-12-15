@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 import type { Adapter, Running } from './core/adapter.ts';
 import { costReport } from './core/cost.ts';
 import { ROLE_FILE } from './agent-file.ts';
-import { loadFingerprintKey } from './core/fingerprint.ts';
+import { keyedHash, loadFingerprintKey } from './core/fingerprint.ts';
+import { type Clock, newLaunchKey, Refused, Runner, sameSecret } from './runs.ts';
 import { hotFiles, promptOutcomes, roleModels, subagentOverlap } from './core/repeats.ts';
 import { allowSuggestions, cacheReport, contextOf, hookHealth, missText, startupBaseline, walkCache } from './core/insights.ts';
 import type { CrewEvent } from './core/event.ts';
@@ -23,6 +24,8 @@ export interface AppOptions {
   backfillHours: number;
   adapters: Adapter[];
   log?: (msg: string) => void;
+  /** Tests only: a clock for run timers (permission timeout, stop escalation). */
+  runsClock?: Clock;
 }
 
 const WEB = fileURLToPath(new URL('../web/', import.meta.url));
@@ -85,6 +88,40 @@ export async function startApp(opts: AppOptions) {
   };
   const running: Running[] = [];
 
+  // Phase 5: agents started from the page. Off unless the owner ran `crewroom runs on`.
+  const launchKey = newLaunchKey(opts.home);
+  let listenPort = opts.port;
+  const settingsFiles = (folder: string) => [userSettings(), join(folder, '.claude', 'settings.json'), join(folder, '.claude', 'settings.local.json')];
+  const runner = new Runner({
+    home: opts.home,
+    port: () => listenPort,
+    knownFolders: () => [...new Set([...store.knownFolders(), ...[...state.sessions.keys()].map((id) => state.project(id)).filter((p): p is string => !!p)])],
+    // The most specific settings file wins, as in Claude Code.
+    userDefaultMode: (folder) => {
+      let mode: string | undefined;
+      for (const f of settingsFiles(folder)) {
+        try {
+          const m = JSON.parse(readFileSync(f, 'utf8'))?.permissions?.defaultMode;
+          if (typeof m === 'string') mode = m;
+        } catch {
+          // missing or not JSON
+        }
+      }
+      return mode;
+    },
+    audit: (row) => store.addAction(row),
+    spentSince: (ts) => store.runSpendSince(ts),
+    hashPrompt: keyedHash,
+    clock: opts.runsClock,
+    changed: () => {
+      changed = true;
+    },
+  });
+  const runsState = () => {
+    const status = runner.status();
+    return { ...status, list: runner.list(), pending: runner.pendingList() };
+  };
+
   // Clients refetch on "changed", at most twice a second, so a big import cannot flood the page.
   const ticker = setInterval(() => {
     const msg = changed ? 'data: {"type":"changed"}\n\n' : ': ping\n\n';
@@ -125,7 +162,8 @@ export async function startApp(opts: AppOptions) {
   };
 
   const send = (res: ServerResponse, code: number, body: unknown, type = 'application/json') => {
-    res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
+    // No framing: no other page can trick a click onto Start or Allow.
+    res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'content-security-policy': "frame-ancestors 'none'", 'x-frame-options': 'DENY' });
     res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
   };
   // Blocks DNS rebinding: a page on another site cannot reach us through a hostname it controls.
@@ -242,6 +280,48 @@ export async function startApp(opts: AppOptions) {
         return send(res, 204, '');
       }
 
+      // A run's own permission hook: the run's token, nothing else. Held open until answered.
+      const permPath = url.pathname.match(/^\/api\/runs\/([0-9a-f-]{36})\/permission$/);
+      if (req.method === 'POST' && permPath) {
+        const body = await readBody(req);
+        if (body === undefined) return send(res, 413, { error: 'too large' });
+        let payload: Record<string, any>;
+        try {
+          payload = JSON.parse(body);
+        } catch {
+          return send(res, 400, { error: 'not json' });
+        }
+        const answer = runner.permission(permPath[1], req.headers['x-crewroom-run'], payload && typeof payload === 'object' ? payload : {});
+        if (!answer) return send(res, 401, { error: 'bad token' });
+        return send(res, 200, await answer);
+      }
+
+      // Every other run action: the page's header and Origin, plus the launch key from the link.
+      const runPath = url.pathname.match(/^\/api\/(runs(?:\/stop-all|\/([0-9a-f-]{36})\/(followup|stop))?|permissions\/([0-9a-f-]{36}))$/);
+      if (req.method === 'POST' && runPath) {
+        if (!sameOrigin(req) || !sameSecret(req.headers['x-crewroom-key'], launchKey)) return send(res, 403, { error: 'forbidden' });
+        const raw = await readBody(req);
+        if (raw === undefined) return send(res, 413, { error: 'too large' });
+        let body: Record<string, unknown> = {};
+        try {
+          body = raw ? JSON.parse(raw) : {};
+        } catch {
+          return send(res, 400, { error: 'not json' });
+        }
+        if (!body || typeof body !== 'object') body = {};
+        try {
+          if (runPath[4]) return runner.answer(runPath[4], body.behavior) ? send(res, 200, { ok: true }) : send(res, 404, { error: 'That prompt has already been answered.' });
+          if (url.pathname === '/api/runs/stop-all') return send(res, 200, { stopped: runner.stopAll() });
+          if (runPath[3] === 'stop') return runner.stop(runPath[2]) ? send(res, 200, { ok: true }) : send(res, 409, { error: 'That agent is not running.' });
+          if (runPath[3] === 'followup') return send(res, 202, runner.list().find((r) => r.id === runner.followup(runPath[2], body.prompt).id));
+          const run = runner.start({ folder: body.folder, prompt: body.prompt, mode: body.mode, model: body.model });
+          return send(res, 202, runner.list().find((r) => r.id === run.id));
+        } catch (err) {
+          if (err instanceof Refused) return send(res, err.code, { error: err.message });
+          throw err;
+        }
+      }
+
       if (req.method === 'POST' && url.pathname === '/api/import') {
         if (!sameOrigin(req)) return send(res, 403, { error: 'forbidden' });
         if (!importStatus.running) {
@@ -269,7 +349,7 @@ export async function startApp(opts: AppOptions) {
         case '/api/ready':
           return send(res, loading.running ? 503 : 200, loading);
         case '/api/state':
-          return send(res, 200, { loading, sessions: state.snapshot(), hooks: hooksInstalled(), adapters: opts.adapters.map((a) => ({ runtime: a.runtime, label: a.label, experimental: a.experimental, capabilities: a.capabilities, resume: a.resumeCommand('{id}') })), retentionDays: RETENTION_DAYS });
+          return send(res, 200, { loading, runs: runsState(), sessions: state.snapshot(), hooks: hooksInstalled(), adapters: opts.adapters.map((a) => ({ runtime: a.runtime, label: a.label, experimental: a.experimental, capabilities: a.capabilities, resume: a.resumeCommand('{id}') })), retentionDays: RETENTION_DAYS });
         case '/api/timeline': {
           const session = url.searchParams.get('session');
           if (!session) return send(res, 400, { error: 'session required' });
@@ -299,6 +379,15 @@ export async function startApp(opts: AppOptions) {
           return send(res, 200, cost(url.searchParams.get('range') ?? '30d'));
         case '/api/import':
           return send(res, 200, importStatus);
+        case '/api/runs': {
+          // The form's choices. Folders only when the feature is on.
+          const status = runner.status();
+          return send(res, 200, { ...runsState(), folders: status.enabled ? runner.knownFoldersList() : [] });
+        }
+        case '/api/actions': {
+          const days = Math.min(365, Math.max(1, Number(url.searchParams.get('days') ?? 7) || 7));
+          return send(res, 200, store.actions(new Date(Date.now() - days * 86_400_000).toISOString()));
+        }
         case '/api/events':
           res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
           res.write(': hello\n\n');
@@ -327,6 +416,7 @@ export async function startApp(opts: AppOptions) {
   });
   const address = server.address();
   const port = typeof address === 'object' && address ? address.port : opts.port;
+  listenPort = port;
 
   // The page is served from here on; recent history is read in the background, with progress.
   const progress = new Map<string, { done: number; total: number }>();
@@ -352,11 +442,15 @@ export async function startApp(opts: AppOptions) {
 
   return {
     url: `http://127.0.0.1:${port}`,
+    /** The link to open: the launch key rides in the fragment, which is never sent to the server or logged. */
+    runner,
+    openUrl: `http://127.0.0.1:${port}/#key=${launchKey}`,
     sessions: () => state.sessions.size,
     /** Resolves once the recent history has been read. */
     ready,
     async close() {
       await ready;
+      await runner.shutdown();
       clearInterval(ticker);
       clearInterval(pruner);
       for (const r of running) r.stop();

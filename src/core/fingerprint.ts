@@ -24,6 +24,11 @@ const RUNNERS = new Set(['run', 'exec', 'x', 'test', '-m']);
 const WORD = /^[A-Za-z0-9._:@/+-]+$/;
 const SETUP = /^(cd|pushd|export|source|\.|set)\b/;
 
+/** The same keyed hash for any text (phase 5: prompts in the audit log), so it only matches on this machine. */
+export function keyedHash(text: string): string {
+  return createHmac('sha256', key).update(text).digest('hex').slice(0, 16);
+}
+
 export interface Fingerprint { head: string; hash: string }
 
 export function fingerprint(command: string): Fingerprint | undefined {
