@@ -11,6 +11,10 @@ export interface StartOptions {
   backfillMs: number;
   /** Where each source file was read up to, so a restart resumes instead of re-reading. */
   offsets: Offsets;
+  /** Store a batch of events at once (one database transaction). Falls back to emitting one by one. */
+  emitMany?: (events: CrewEvent[]) => void;
+  /** Start-up progress: files read so far out of the files to backfill. */
+  progress?: (done: number, total: number) => void;
 }
 
 export interface Running {

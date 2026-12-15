@@ -287,8 +287,10 @@ async function importAll() {
 
 async function serve() {
   const app = await startApp({ port: PORT, home: HOME, backfillHours: BACKFILL_HOURS, adapters, log: (m) => console.log(`crewroom: ${m}`) });
-  console.log(`crewroom: ${app.url}  (${app.sessions()} sessions from the last ${BACKFILL_HOURS}h)`);
+  console.log(`crewroom: ${app.url}  (reading the last ${BACKFILL_HOURS}h of sessions…)`);
   if (values.open && !values['no-open']) openBrowser(app.url);
+  const started = Date.now();
+  void app.ready.then(() => console.log(`crewroom: ready, ${app.sessions()} sessions from the last ${BACKFILL_HOURS}h (${((Date.now() - started) / 1000).toFixed(1)}s)`));
   const stop = async () => {
     await app.close();
     process.exit(0);

@@ -26,6 +26,8 @@ export function committed(t: Tail): number {
 const CHUNK = 1 << 20;
 const NL = 0x0a;
 
+const NON_SPACE = /\S/;
+
 /** Read whatever was appended since last time and emit its events. */
 export async function readNew(t: Tail, emit: (e: CrewEvent) => void): Promise<void> {
   if (t.busy) {
@@ -58,7 +60,8 @@ export async function readNew(t: Tail, emit: (e: CrewEvent) => void): Promise<vo
             continue;
           }
           t.rest = Buffer.from(data.subarray(last + 1));
-          for (const line of data.toString('utf8', 0, last).split('\n')) if (line.trim()) for (const e of t.parse(line)) emit(e);
+          // NON_SPACE stops at the first character; trim() would copy lines that can be megabytes long.
+          for (const line of data.toString('utf8', 0, last).split('\n')) if (NON_SPACE.test(line)) for (const e of t.parse(line)) emit(e);
         }
       } finally {
         await fh.close();

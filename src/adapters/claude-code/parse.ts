@@ -42,6 +42,13 @@ export type LineResult = { status: 'used' | 'ignored' | 'unknown' | 'bad'; type?
 type Rec = Record<string, any>;
 
 export function parseLine(line: string, ctx: FileContext): LineResult {
+  // Request bodies and bookkeeping are a third of the bytes. When the record starts with its type,
+  // an ignored one is skipped without parsing it at all.
+  if (line.startsWith('{"type":"')) {
+    const end = line.indexOf('"', 9);
+    const type = end > 9 && end < 60 ? line.slice(9, end) : undefined;
+    if (type && IGNORED.has(type)) return { status: 'ignored', type, events: [] };
+  }
   let rec: Rec;
   try {
     rec = JSON.parse(line);

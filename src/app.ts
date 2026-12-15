@@ -55,6 +55,7 @@ export async function startApp(opts: AppOptions) {
   let changed = false;
   let costCache: { key: string; at: number; body: unknown } | undefined;
   let insightsCache: { key: string; at: number; body: unknown } | undefined;
+  const loading = { running: true, done: 0, total: 0, startedAt: new Date().toISOString(), finishedAt: null as string | null };
   const importStatus = { running: false, done: 0, total: 0, finishedAt: null as string | null, error: null as string | null };
 
   const pruned = store.prune(RETENTION_DAYS);
@@ -71,8 +72,11 @@ export async function startApp(opts: AppOptions) {
   };
   const userSettings = () => join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'settings.json');
 
+  // A batch of events in one transaction: far faster than one commit per event on a cold start.
+  const emitMany = (events: CrewEvent[]) => {
+    if (events.length) store.transaction(() => events.forEach(emit));
+  };
   const running: Running[] = [];
-  for (const a of opts.adapters) running.push(await a.start(emit, { backfillMs, offsets: { get: (p) => store.getOffset(p), set: (p, o) => store.setOffset(p, o) } }));
 
   // Clients refetch on "changed", at most twice a second, so a big import cannot flood the page.
   const ticker = setInterval(() => {
@@ -232,6 +236,7 @@ export async function startApp(opts: AppOptions) {
           Object.assign(importStatus, { running: true, done: 0, total: 0, error: null });
           void (async () => {
             try {
+              await ready; // adapters start in the background; import once they are running
               for (const r of running) await r.importAll((done, total) => Object.assign(importStatus, { done, total }));
               importStatus.finishedAt = new Date().toISOString();
             } catch (err) {
@@ -249,8 +254,10 @@ export async function startApp(opts: AppOptions) {
       if (req.method !== 'GET') return send(res, 405, { error: 'method' });
 
       switch (url.pathname) {
+        case '/api/ready':
+          return send(res, loading.running ? 503 : 200, loading);
         case '/api/state':
-          return send(res, 200, { sessions: state.snapshot(), hooks: hooksInstalled(), adapters: opts.adapters.map((a) => ({ runtime: a.runtime, label: a.label, experimental: a.experimental, capabilities: a.capabilities, resume: a.resumeCommand('{id}') })), retentionDays: RETENTION_DAYS });
+          return send(res, 200, { loading, sessions: state.snapshot(), hooks: hooksInstalled(), adapters: opts.adapters.map((a) => ({ runtime: a.runtime, label: a.label, experimental: a.experimental, capabilities: a.capabilities, resume: a.resumeCommand('{id}') })), retentionDays: RETENTION_DAYS });
         case '/api/timeline': {
           const session = url.searchParams.get('session');
           if (!session) return send(res, 400, { error: 'session required' });
@@ -309,10 +316,35 @@ export async function startApp(opts: AppOptions) {
   const address = server.address();
   const port = typeof address === 'object' && address ? address.port : opts.port;
 
+  // The page is served from here on; recent history is read in the background, with progress.
+  const progress = new Map<string, { done: number; total: number }>();
+  const ready = (async () => {
+    for (const a of opts.adapters) {
+      running.push(await a.start(emit, {
+        backfillMs,
+        offsets: { get: (p) => store.getOffset(p), set: (p, o) => store.setOffset(p, o) },
+        emitMany,
+        progress: (done, total) => {
+          progress.set(a.runtime, { done, total });
+          loading.done = [...progress.values()].reduce((n, x) => n + x.done, 0);
+          loading.total = [...progress.values()].reduce((n, x) => n + x.total, 0);
+          changed = true;
+        },
+      }));
+    }
+  })().catch((err) => log(`reading history failed: ${String((err as Error)?.message ?? err)}`)).finally(() => {
+    loading.running = false;
+    loading.finishedAt = new Date().toISOString();
+    changed = true;
+  });
+
   return {
     url: `http://127.0.0.1:${port}`,
     sessions: () => state.sessions.size,
+    /** Resolves once the recent history has been read. */
+    ready,
     async close() {
+      await ready;
       clearInterval(ticker);
       clearInterval(pruner);
       for (const r of running) r.stop();

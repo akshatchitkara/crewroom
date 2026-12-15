@@ -111,9 +111,10 @@ function renderBoard() {
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(s);
   }
-  $('board-summary').textContent = `${sessions.length} of ${data.sessions.length} sessions from the last day`;
+  const reading = data.loading?.running ? `Reading the last day of sessions… ${data.loading.done} of ${data.loading.total || '?'} files. ` : '';
+  $('board-summary').textContent = `${reading}${sessions.length} of ${data.sessions.length} sessions from the last day`;
   if (!sessions.length) {
-    $('board-groups').replaceChildren(el('p', { class: 'muted' }, onlyActive ? 'No active sessions. Clear "Active only" to see the rest of the day.' : 'No sessions yet. Start Claude Code in any project.'));
+    $('board-groups').replaceChildren(el('p', { class: 'muted' }, reading ? 'Sessions appear here as they are read.' : onlyActive ? 'No active sessions. Clear "Active only" to see the rest of the day.' : 'No sessions yet. Start Claude Code in any project.'));
     return;
   }
   $('board-groups').replaceChildren(

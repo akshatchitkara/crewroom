@@ -52,7 +52,11 @@ export async function watchSource<F extends { path: string }>(src: Source<F>, em
       tails.set(f.path, t);
     }
     const before = committed(t);
-    await readNew(t, emit);
+    // Each read is stored as one batch: one database transaction instead of one per event.
+    const batch: CrewEvent[] = [];
+    await readNew(t, (e) => batch.push(e));
+    if (opts.emitMany) opts.emitMany(batch);
+    else emitAll(batch);
     if (committed(t) !== before) dirty.add(t);
     if (src.after) emitAll(await src.after(f));
   };
@@ -61,7 +65,13 @@ export async function watchSource<F extends { path: string }>(src: Source<F>, em
     dirty.clear();
   };
 
-  for (const f of await listFiles(src.root, (p) => src.classify(p), Date.now() - opts.backfillMs)) await follow(f);
+  const recent = await listFiles(src.root, (p) => src.classify(p), Date.now() - opts.backfillMs);
+  let read = 0;
+  opts.progress?.(0, recent.length);
+  for (const f of recent) {
+    await follow(f);
+    opts.progress?.(++read, recent.length);
+  }
   flush();
 
   // fs.watch is recursive on macOS, Windows and Linux (Node 20+). A slow rescan
