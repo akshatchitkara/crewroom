@@ -53,8 +53,13 @@ export async function startApp(opts: AppOptions) {
   const backfillMs = opts.backfillHours * 3_600_000;
   const stateFloor = () => new Date(Date.now() - backfillMs).toISOString();
   let changed = false;
-  let costCache: { key: string; at: number; body: unknown } | undefined;
-  let insightsCache: { key: string; at: number; body: unknown } | undefined;
+  // History views, per range, kept for 30 s (the Inbox asks for 7d while the Cost tab shows another range).
+  const costCache = new Map<string, { at: number; body: unknown }>();
+  const insightsCache = new Map<string, { at: number; body: unknown }>();
+  const cached = (cache: Map<string, { at: number; body: unknown }>, range: string) => {
+    const hit = cache.get(range);
+    return hit && Date.now() - hit.at < 30_000 ? hit.body : undefined;
+  };
   const loading = { running: true, done: 0, total: 0, startedAt: new Date().toISOString(), finishedAt: null as string | null };
   const importStatus = { running: false, done: 0, total: 0, finishedAt: null as string | null, error: null as string | null };
 
@@ -67,8 +72,10 @@ export async function startApp(opts: AppOptions) {
     // Old history (from an import) goes to the store for cost and timelines, not to the live board.
     if (e.ts >= stateFloor()) state.apply(e);
     changed = true;
-    costCache = undefined;
-    insightsCache = undefined;
+    // costCache and insightsCache are left to expire (30 s): emptying them on every live event
+    // made each history request re-read tens of thousands of events while sessions were running.
+    // Permission prompts are rare and drive the allow-rule suggestions, so they do refresh insights.
+    if (e.kind === 'needs_input') insightsCache.clear();
   };
   const userSettings = () => join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'settings.json');
 
@@ -155,12 +162,13 @@ export async function startApp(opts: AppOptions) {
   };
   const cost = (range: string) => {
     const since = sinceFor(range);
-    if (costCache && costCache.key === range && Date.now() - costCache.at < 30_000) return costCache.body;
+    const hit = cached(costCache, range);
+    if (hit) return hit;
     const events = store.costEvents(since ?? '');
     const usage = events.filter((e) => e.kind === 'usage');
     const sessions = [...new Set(events.map((e) => e.session.id))];
     const body = costReport({ since, usage, latestCost: store.latestCosts(sessions), sessionUsage: store.usageOf(sessions), project: (s) => state.project(s) });
-    costCache = { key: range, at: Date.now(), body };
+    costCache.set(range, { at: Date.now(), body });
     return body;
   };
 
@@ -190,20 +198,24 @@ export async function startApp(opts: AppOptions) {
   };
   // Phase 4 history views: cache panel, start-up baseline, hook health, allow suggestions.
   const insights = (range: string) => {
-    if (insightsCache && insightsCache.key === range && Date.now() - insightsCache.at < 30_000) return insightsCache.body;
+    const hit = cached(insightsCache, range);
+    if (hit) return hit;
     const since = sinceFor(range) ?? '';
     const day90 = new Date(Date.now() - RETENTION_DAYS * 86_400_000).toISOString();
     const week = new Date(Date.now() - 7 * 86_400_000).toISOString();
-    const roleEvents = store.kindsSince(['usage', 'tool.start'], since).filter((e) => e.agent?.type);
+    // One read for every kind the panels need, split here: each kind used to be read and parsed up to twice.
+    const events = store.kindsSince(['usage', 'tool.start', 'compact', 'hook'], since);
+    const of = (...kinds: string[]) => events.filter((e) => kinds.includes(e.kind));
+    const roleEvents = of('usage', 'tool.start').filter((e) => e.agent?.type);
     const body = {
       // Cache figures follow Claude's prompt-cache rules, so other tools are left out.
-      cache: cacheReport(store.kindsSince(['usage', 'compact'], since).filter((e) => e.runtime === 'claude-code'), sessionName),
+      cache: cacheReport(of('usage', 'compact').filter((e) => e.runtime === 'claude-code'), sessionName),
       baseline: startupBaseline(store.firstUsages(day90).filter((e) => e.runtime === 'claude-code').map((e) => ({ session: e.session.id, project: e.session.project ?? state.project(e.session.id), ts: e.ts, tokens: contextOf(e.usage!) }))),
-      hooks: hookHealth(store.kindsSince(['hook', 'tool.start'], since)),
+      hooks: hookHealth(of('hook', 'tool.start')),
       suggestions: allowSuggestions(store.kindsSince(['needs_input'], week), rulesFor),
       roles: roleModels(roleEvents).map((r) => ({ ...r, agentFile: agentFileFor(r.role, roleEvents) })),
     };
-    insightsCache = { key: range, at: Date.now(), body };
+    insightsCache.set(range, { at: Date.now(), body });
     return body;
   };
 
@@ -243,8 +255,8 @@ export async function startApp(opts: AppOptions) {
               importStatus.error = String((err as Error)?.message ?? err);
             } finally {
               importStatus.running = false;
-              costCache = undefined;
-              insightsCache = undefined;
+              costCache.clear();
+              insightsCache.clear();
             }
           })();
         }

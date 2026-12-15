@@ -7,6 +7,14 @@ import type { CrewEvent } from './event.ts';
 
 export const RETENTION_DAYS = 90;
 
+// Oldest first (ts, then insert order). Sorting here is about twice as fast as ORDER BY on large reads,
+// which made SQLite copy every row's JSON into a temporary sort table.
+function byTime(rows: unknown[]): CrewEvent[] {
+  const list = rows as { r: number; ts: string; json: string }[];
+  list.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : a.r - b.r));
+  return list.map((x) => JSON.parse(x.json));
+}
+
 export class Store {
   private db: DatabaseSync;
   private insertStmt;
@@ -65,7 +73,7 @@ export class Store {
   }
 
   since(ts: string): CrewEvent[] {
-    return (this.db.prepare('SELECT json FROM events WHERE ts >= ? ORDER BY ts, rowid').all(ts) as { json: string }[]).map((r) => JSON.parse(r.json));
+    return byTime(this.db.prepare('SELECT rowid AS r, ts, json FROM events WHERE ts >= ?').all(ts));
   }
 
   /** Newest first. agent: undefined = all, null = the lead only, string = one sub-agent. */
@@ -81,7 +89,7 @@ export class Store {
 
   /** Usage and cost events, for the cost view. */
   costEvents(sinceTs: string): CrewEvent[] {
-    return (this.db.prepare("SELECT json FROM events WHERE kind IN ('usage', 'cost') AND ts >= ? ORDER BY ts").all(sinceTs) as { json: string }[]).map((r) => JSON.parse(r.json));
+    return byTime(this.db.prepare("SELECT rowid AS r, ts, json FROM events WHERE kind IN ('usage', 'cost') AND ts >= ?").all(sinceTs));
   }
 
   /** The latest cost-state per session, whenever it was written. */
@@ -106,7 +114,7 @@ export class Store {
   /** Events of the given kinds since ts, oldest first. */
   kindsSince(kinds: string[], sinceTs: string): CrewEvent[] {
     const marks = kinds.map(() => '?').join(', ');
-    return (this.db.prepare(`SELECT json FROM events WHERE kind IN (${marks}) AND ts >= ? ORDER BY ts, rowid`).all(...kinds, sinceTs) as { json: string }[]).map((r) => JSON.parse(r.json));
+    return byTime(this.db.prepare(`SELECT rowid AS r, ts, json FROM events WHERE kind IN (${marks}) AND ts >= ?`).all(...kinds, sinceTs));
   }
 
   /** One session's events of the given kinds, oldest first. */
