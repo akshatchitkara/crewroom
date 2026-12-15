@@ -1,7 +1,7 @@
 {
   "name": "crewroom",
   "version": "0.2.4",
-  "description": "A local console that shows what Claude Code and its sub-agents are doing: a live board, a needs-you inbox, API-equivalent spend and a pixel-art office.",
+  "description": "A local console for Claude Code, Codex CLI and Copilot CLI: live board of sessions and sub-agents, needs-you inbox, API-equivalent spend, wasted-token pointers and a pixel-art office. Nothing leaves your machine.",
   "keywords": [
     "claude-code",
     "agents",
@@ -9,7 +9,11 @@
     "monitoring",
     "dashboard",
     "hooks",
-    "pixel-art"
+    "pixel-art",
+    "codex",
+    "copilot-cli",
+    "tokens",
+    "cost"
   ],
   "homepage": "https://github.com/akshatchitkara/crewroom#readme",
   "bugs": {

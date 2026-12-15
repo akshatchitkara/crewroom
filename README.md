@@ -1,10 +1,10 @@
 # crewroom
 
-A local console that shows what Claude Code and its sub-agents are doing. It has a live board, a timeline for each agent, a "needs you" inbox and API-equivalent spend. A pixel-art office shows each project as a room, with your agents at their desks.
+A local console that shows what Claude Code and its sub-agents are doing, and Codex CLI and Copilot CLI too (experimental). It has a live board, a timeline for each agent, a "needs you" inbox, API-equivalent spend, and pointers to wasted tokens such as cache rebuilds, loops and repeated reads. A pixel-art office shows each project as a room, with your agents at their desks.
 
 ![The office: one room per project, each agent at a desk](docs/images/office.png)
 
-> Status: early (0.1). Read-only: it never starts, stops or changes an agent. Nothing leaves your machine.
+> Status: early (0.2). Read-only: it never starts, stops or changes an agent. Nothing leaves your machine.
 
 ## Start
 
@@ -14,7 +14,7 @@ Needs Node 22.18 or newer.
 npx crewroom          # http://127.0.0.1:4870, opens your browser
 ```
 
-It reads Claude Code transcripts from `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`), starting with the last 24 hours. Click **Import all history** to read the rest. Other options: `npx crewroom --port 4900`, `npx crewroom --no-open`, `npx crewroom import`.
+It reads Claude Code transcripts from `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`), starting with the last 24 hours. The page opens straight away and fills in as that day is read; the terminal says when it is done. Click **Import all history** to read the rest. Other options: `npx crewroom --port 4900`, `npx crewroom --no-open`, `npx crewroom import`.
 
 ## Permission prompts in the inbox (optional)
 
@@ -129,7 +129,7 @@ npm run e2e          # Playwright + axe; first run: npx playwright install chrom
 npm run build        # compile to dist/ (what npx runs)
 ```
 
-Design notes: [spike](docs/spike-0.md), [phase 1](docs/phase-1-plan.md), [phase 2](docs/phase-2-plan.md).
+Design notes: [spike](docs/spike-0.md), [phase 1](docs/phase-1-plan.md), [phase 2](docs/phase-2-plan.md), [phase 3](docs/phase-3-plan.md), [phase 4](docs/phase-4-plan.md). Next: [phase 5](docs/phase-5-plan.md), starting agents from the console (opt-in, in progress).
 
 ## Credits
 
