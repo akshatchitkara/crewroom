@@ -1,0 +1,232 @@
+// The local server: stores events, serves the UI and API, accepts hook posts.
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { homedir } from 'node:os';
+import { extname, join, normalize, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { Adapter, Running } from './core/adapter.ts';
+import { costReport } from './core/cost.ts';
+import type { CrewEvent } from './core/event.ts';
+import { RETENTION_DAYS, Store } from './core/store.ts';
+import { MARKER } from './hooks-install.ts';
+import { State } from './core/state.ts';
+
+export interface AppOptions {
+  port: number;
+  home: string;
+  backfillHours: number;
+  adapters: Adapter[];
+  log?: (msg: string) => void;
+}
+
+const WEB = fileURLToPath(new URL('../web/', import.meta.url));
+const MAX_HOOK_BODY = 1 << 20;
+const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json' };
+
+/** A random token in a file only this user can read. Hooks send it; the server checks it. */
+export function ensureToken(home: string): string {
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const file = join(home, 'token');
+  if (!existsSync(file)) writeFileSync(file, randomBytes(24).toString('hex'), { mode: 0o600 });
+  chmodSync(file, 0o600);
+  const token = readFileSync(file, 'utf8').trim();
+  // curl reads the header from this file, so the token never appears in settings.json.
+  const header = join(home, 'hook-header');
+  writeFileSync(header, `x-crewroom-token: ${token}\n`, { mode: 0o600 });
+  chmodSync(header, 0o600);
+  return token;
+}
+
+export async function startApp(opts: AppOptions) {
+  const log = opts.log ?? (() => {});
+  const token = ensureToken(opts.home);
+  const store = new Store(join(opts.home, 'crewroom.db'));
+  const state = new State();
+  const clients = new Set<ServerResponse>();
+  const backfillMs = opts.backfillHours * 3_600_000;
+  const stateFloor = () => new Date(Date.now() - backfillMs).toISOString();
+  let changed = false;
+  let costCache: { key: string; at: number; body: unknown } | undefined;
+  const importStatus = { running: false, done: 0, total: 0, finishedAt: null as string | null, error: null as string | null };
+
+  const pruned = store.prune(RETENTION_DAYS);
+  if (pruned) log(`removed ${pruned} events older than ${RETENTION_DAYS} days`);
+  for (const e of store.since(stateFloor())) state.apply(e);
+
+  const emit = (e: CrewEvent) => {
+    if (!store.insert(e)) return;
+    // Old history (from an import) goes to the store for cost and timelines, not to the live board.
+    if (e.ts >= stateFloor()) state.apply(e);
+    changed = true;
+    costCache = undefined;
+  };
+
+  const running: Running[] = [];
+  for (const a of opts.adapters) running.push(await a.start(emit, { backfillMs, offsets: { get: (p) => store.getOffset(p), set: (p, o) => store.setOffset(p, o) } }));
+
+  // Clients refetch on "changed", at most twice a second, so a big import cannot flood the page.
+  const ticker = setInterval(() => {
+    const msg = changed ? 'data: {"type":"changed"}\n\n' : ': ping\n\n';
+    changed = false;
+    for (const c of clients) c.write(msg);
+  }, 500);
+  const pruner = setInterval(() => store.prune(RETENTION_DAYS), 6 * 3_600_000);
+
+  // Are crewroom's hooks in the user's or this folder's Claude Code settings? Checked at most every 10 s.
+  let hooksCache = { at: 0, installed: false };
+  const hooksInstalled = () => {
+    if (Date.now() - hooksCache.at < 10_000) return hooksCache.installed;
+    const files = [join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'settings.json'), resolve('.claude', 'settings.local.json')];
+    const installed = files.some((f) => {
+      try {
+        return readFileSync(f, 'utf8').includes(MARKER);
+      } catch {
+        return false;
+      }
+    });
+    hooksCache = { at: Date.now(), installed };
+    return installed;
+  };
+
+  const send = (res: ServerResponse, code: number, body: unknown, type = 'application/json') => {
+    res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
+    res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
+  };
+  // Blocks DNS rebinding: a page on another site cannot reach us through a hostname it controls.
+  const hostOk = (req: IncomingMessage) => /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(req.headers.host ?? '');
+  // State-changing calls from the page need a custom header (cross-site pages cannot send one
+  // without a CORS preflight, which we never grant) and, if present, our own Origin.
+  const sameOrigin = (req: IncomingMessage) => {
+    if (req.headers['x-crewroom-ui'] !== '1') return false;
+    const origin = req.headers.origin;
+    return !origin || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin);
+  };
+  const tokenOk = (req: IncomingMessage) => {
+    const got = Buffer.from(String(req.headers['x-crewroom-token'] ?? ''));
+    const want = Buffer.from(token);
+    return got.length === want.length && timingSafeEqual(got, want);
+  };
+  const readBody = async (req: IncomingMessage) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    for await (const c of req) {
+      size += (c as Buffer).length;
+      if (size > MAX_HOOK_BODY) return undefined;
+      chunks.push(c as Buffer);
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  };
+
+  const cost = (range: string) => {
+    const now = new Date();
+    const since =
+      range === 'today' ? new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString()
+      : range === '7d' ? new Date(now.getTime() - 7 * 86_400_000).toISOString()
+      : range === 'all' ? null
+      : new Date(now.getTime() - 30 * 86_400_000).toISOString();
+    if (costCache && costCache.key === range && Date.now() - costCache.at < 30_000) return costCache.body;
+    const events = store.costEvents(since ?? '');
+    const usage = events.filter((e) => e.kind === 'usage');
+    const sessions = [...new Set(events.map((e) => e.session.id))];
+    const body = costReport({ since, usage, latestCost: store.latestCosts(sessions), sessionUsage: store.usageOf(sessions), project: (s) => state.project(s) });
+    costCache = { key: range, at: Date.now(), body };
+    return body;
+  };
+
+  const server = createServer(async (req, res) => {
+    try {
+      if (!hostOk(req)) return send(res, 421, { error: 'wrong host' });
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+
+      if (req.method === 'POST' && url.pathname === '/api/hook') {
+        if (!tokenOk(req)) return send(res, 401, { error: 'bad token' });
+        const body = await readBody(req);
+        if (body === undefined) return send(res, 413, { error: 'too large' });
+        let payload: unknown;
+        try {
+          payload = JSON.parse(body);
+        } catch {
+          return send(res, 400, { error: 'not json' });
+        }
+        for (const a of opts.adapters) for (const e of a.fromHook?.(payload) ?? []) emit(e);
+        return send(res, 204, '');
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/import') {
+        if (!sameOrigin(req)) return send(res, 403, { error: 'forbidden' });
+        if (!importStatus.running) {
+          Object.assign(importStatus, { running: true, done: 0, total: 0, error: null });
+          void (async () => {
+            try {
+              for (const r of running) await r.importAll((done, total) => Object.assign(importStatus, { done, total }));
+              importStatus.finishedAt = new Date().toISOString();
+            } catch (err) {
+              importStatus.error = String((err as Error)?.message ?? err);
+            } finally {
+              importStatus.running = false;
+              costCache = undefined;
+            }
+          })();
+        }
+        return send(res, 202, importStatus);
+      }
+
+      if (req.method !== 'GET') return send(res, 405, { error: 'method' });
+
+      switch (url.pathname) {
+        case '/api/state':
+          return send(res, 200, { sessions: state.snapshot(), hooks: { installed: hooksInstalled() }, adapters: opts.adapters.map((a) => ({ runtime: a.runtime, capabilities: a.capabilities })), retentionDays: RETENTION_DAYS });
+        case '/api/timeline': {
+          const session = url.searchParams.get('session');
+          if (!session) return send(res, 400, { error: 'session required' });
+          const agent = url.searchParams.get('agent');
+          return send(res, 200, store.timeline(session, agent === null ? undefined : agent === 'lead' ? null : agent, 300));
+        }
+        case '/api/cost':
+          return send(res, 200, cost(url.searchParams.get('range') ?? '30d'));
+        case '/api/import':
+          return send(res, 200, importStatus);
+        case '/api/events':
+          res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+          res.write(': hello\n\n');
+          clients.add(res);
+          req.on('close', () => clients.delete(res));
+          return;
+      }
+
+      const rel = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+      const file = normalize(join(WEB, rel));
+      if (!file.startsWith(WEB.endsWith(sep) ? WEB : WEB + sep)) return send(res, 404, 'not found', 'text/plain');
+      try {
+        send(res, 200, await readFile(file), TYPES[extname(file)] ?? 'application/octet-stream');
+      } catch {
+        send(res, 404, 'not found', 'text/plain');
+      }
+    } catch (err) {
+      log(`request failed: ${String((err as Error)?.message ?? err)}`);
+      if (!res.headersSent) send(res, 500, { error: 'internal error' });
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(opts.port, '127.0.0.1', () => resolve());
+  });
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : opts.port;
+
+  return {
+    url: `http://127.0.0.1:${port}`,
+    sessions: () => state.sessions.size,
+    async close() {
+      clearInterval(ticker);
+      clearInterval(pruner);
+      for (const r of running) r.stop();
+      for (const c of clients) c.end();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      store.close();
+    },
+  };
+}

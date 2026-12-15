@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>crewroom</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --bg: #14161b; --panel: #1d2027; --line: #2c313b; --text: #e6e8ec; --muted: #a3acba; --warn: #ffb020; --ok: #3ccf8e; --bad: #ff6b6b; --work: #5fb0ff; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; gap: 12px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0 8px 0 0; }
+  [role=tablist] { display: flex; gap: 4px; }
+  [role=tab] { font: inherit; color: var(--muted); background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 10px; cursor: pointer; }
+  [role=tab][aria-selected=true] { color: var(--text); border-bottom-color: var(--work); }
+  .spacer { flex: 1; }
+  button, select { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  a { color: var(--work); }
+  :focus-visible { outline: 2px solid var(--work); outline-offset: 2px; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; padding: 16px; align-items: start; }
+  @media (max-width: 960px) { main { grid-template-columns: 1fr; } }
+  section[role=tabpanel] { min-width: 0; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
+  h3 { font-size: 14px; margin: 16px 0 6px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  tbody tr { cursor: pointer; }
+  tr.selected td { background: #232833; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid currentColor; white-space: nowrap; }
+  .working { color: var(--work); } .waiting { color: var(--warn); } .idle { color: var(--muted); } .ended { color: #8b93a1; }
+  .muted { color: var(--muted); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+  .badge { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; margin-left: 4px; }
+  .toolbar { display: flex; gap: 12px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+  ol.timeline { list-style: none; margin: 0; padding: 0; font-size: 12.5px; max-height: 70vh; overflow: auto; }
+  ol.timeline li { padding: 4px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 76px 1fr; gap: 8px; word-break: break-word; }
+  ol.timeline time { color: var(--muted); font-variant-numeric: tabular-nums; }
+  ol.timeline .prompt { white-space: pre-wrap; }
+  .inbox-item { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }
+  .inbox-item .actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+  .notice { border-left: 3px solid var(--warn); padding: 8px 12px; background: #262116; border-radius: 4px; margin-bottom: 12px; }
+  code { background: #0f1115; padding: 1px 5px; border-radius: 4px; font-size: 12px; word-break: break-all; }
+  canvas { display: block; width: 100%; image-rendering: pixelated; cursor: pointer; border-radius: 4px; }
+  .total { font-size: 28px; font-weight: 600; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>crewroom</h1>
+  <div role="tablist" aria-label="Views">
+    <button role="tab" id="tab-board" aria-controls="board" aria-selected="true">Board</button>
+    <button role="tab" id="tab-inbox" aria-controls="inbox" aria-selected="false" tabindex="-1">Inbox <span id="inbox-count"></span></button>
+    <button role="tab" id="tab-cost" aria-controls="cost" aria-selected="false" tabindex="-1">Cost</button>
+    <button role="tab" id="tab-office" aria-controls="office" aria-selected="false" tabindex="-1">Office</button>
+  </div>
+  <span class="spacer"></span>
+  <button id="import" type="button">Import all history</button>
+  <span id="import-status" class="muted" role="status"></span>
+  <span id="conn" class="muted" role="status">connecting…</span>
+</header>
+<main>
+  <div>
+    <section role="tabpanel" id="board" aria-labelledby="tab-board" class="panel">
+      <div class="toolbar">
+        <label><input type="checkbox" id="active-only" checked> Active only</label>
+        <span id="board-summary" class="muted"></span>
+      </div>
+      <div id="board-groups"></div>
+    </section>
+
+    <section role="tabpanel" id="inbox" aria-labelledby="tab-inbox" class="panel" hidden>
+      <h2>Needs you</h2>
+      <div id="hooks-notice"></div>
+      <div id="inbox-list"></div>
+    </section>
+
+    <section role="tabpanel" id="cost" aria-labelledby="tab-cost" class="panel" hidden>
+      <div class="toolbar" role="group" aria-label="Period">
+        <button type="button" data-range="today" aria-pressed="false">Today</button>
+        <button type="button" data-range="7d" aria-pressed="false">7 days</button>
+        <button type="button" data-range="30d" aria-pressed="true">30 days</button>
+        <button type="button" data-range="all" aria-pressed="false">All stored</button>
+      </div>
+      <p class="muted">API-equivalent spend: what this would cost at API prices. It is not your bill on a subscription.</p>
+      <div id="cost-body"></div>
+    </section>
+
+    <section role="tabpanel" id="office" aria-labelledby="tab-office" class="panel" hidden>
+      <div class="toolbar">
+        <label>Room <select id="room"></select></label>
+        <button id="pause" type="button" aria-pressed="false">Pause animation</button>
+      </div>
+      <canvas id="office-canvas" width="960" height="540" tabindex="0" aria-label="Pixel office for the chosen session. The Board tab has the same information as text."></canvas>
+    </section>
+  </div>
+
+  <aside class="panel" aria-labelledby="tl-h">
+    <h2 id="tl-h">Timeline</h2>
+    <p id="tl-who" class="muted">Choose a session or agent.</p>
+    <div class="toolbar">
+      <label>Show <select id="tl-filter">
+        <option value="all">Everything</option>
+        <option value="tool">Tool calls</option>
+        <option value="prompt">Your prompts</option>
+        <option value="tests">Test results</option>
+        <option value="hook">Hooks</option>
+      </select></label>
+    </div>
+    <ol id="timeline" class="timeline" aria-live="off"></ol>
+  </aside>
+</main>
+<div id="announce" class="sr-only" aria-live="polite"></div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>
