@@ -80,6 +80,6 @@ Codex and Copilot aren't used here (only an empty `~/.copilot` folder exists), s
 | 3 | No Codex or Copilot: behaves as before | Met | Adapters load only when `present()`; header line hidden with only Claude Code; earlier e2e unchanged |
 | 4 | Unknown record types counted and shown in `spike:report` | Met | Unit tests (`status: 'unknown'`); report has a section per tool |
 | 5 | No tool output or secret stored | Met | Unit tests per format: prompt secret redacted, tool output absent, `.env` path hidden |
-| 6 | Gates green, CI on 3 OSes | Local green; CI after push | `npm test`, `npm run e2e`, `tsc` |
+| 6 | Gates green, CI on 3 OSes | Met | CI run 49484479854: macOS, Linux (Node 22, 24), Windows |
 
 Not checked against real Codex or Copilot sessions (none on this machine), hence **experimental**.
