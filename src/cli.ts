@@ -309,7 +309,7 @@ function writeConfig(next: Record<string, unknown>) {
 
 /** POST to the running console with the launch key from its 0600 file. */
 async function toConsole(path: string): Promise<Response | undefined> {
-  const key = readLaunchKey(HOME);
+  const key = readLaunchKey(HOME, PORT);
   if (!key) return undefined;
   try {
     return await fetch(`http://127.0.0.1:${PORT}${path}`, { method: 'POST', headers: { 'x-crewroom-ui': '1', 'x-crewroom-key': key, 'content-type': 'application/json' }, body: '{}' });
@@ -407,7 +407,8 @@ async function auditList() {
 }
 
 function openConsole() {
-  const key = readLaunchKey(HOME);
+  const key = readLaunchKey(HOME, PORT);
+  if (!key) console.error(`No crewroom console with a launch key on port ${PORT}. Start it with npx crewroom${PORT === 4870 ? '' : ` --port ${PORT}`}.`);
   const url = `http://127.0.0.1:${PORT}/${key ? `#key=${key}` : ''}`;
   console.log(url);
   openBrowser(url);

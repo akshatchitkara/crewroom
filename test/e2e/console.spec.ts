@@ -285,7 +285,7 @@ for (const tab of ['Board', 'Inbox', 'Cost', 'Office']) {
 }
 
 // ---------- phase 5: starting agents (fake CLI; no real tokens) ----------
-const launchKey = () => readFileSync(join(HOME, 'launch-key'), 'utf8').trim();
+const launchKey = () => readFileSync(join(HOME, 'launch-key-4871'), 'utf8').trim();
 
 test('phase 5: without the launch key the page cannot start an agent, and pages refuse framing', async ({ page, request }) => {
   const res = await request.post('/api/runs', { headers: { 'x-crewroom-ui': '1' }, data: { folder: '/tmp', prompt: 'x', mode: 'settings', model: 'default' } });

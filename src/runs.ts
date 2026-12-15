@@ -50,18 +50,21 @@ export function readRunsConfig(home: string, env = process.env): RunsConfig {
   };
 }
 
-/** A random key for run actions from the page, in a file only this user can read. New on every start. */
-export function newLaunchKey(home: string): string {
+/** A random key for run actions from the page. New on every start. */
+export const newLaunchKey = () => randomBytes(24).toString('hex');
+
+// One file per port, readable by this user only, so a second crewroom (another port, or the
+// background copy `crewroom import` starts) never replaces the key of the console that is running.
+export const launchKeyFile = (home: string, port: number) => join(home, `launch-key-${port}`);
+export function saveLaunchKey(home: string, port: number, key: string) {
   mkdirSync(home, { recursive: true, mode: 0o700 });
-  const key = randomBytes(24).toString('hex');
-  const file = join(home, 'launch-key');
+  const file = launchKeyFile(home, port);
   writeFileSync(file, key, { mode: 0o600 });
   chmodSync(file, 0o600);
-  return key;
 }
-export const readLaunchKey = (home: string) => {
+export const readLaunchKey = (home: string, port: number) => {
   try {
-    return readFileSync(join(home, 'launch-key'), 'utf8').trim();
+    return readFileSync(launchKeyFile(home, port), 'utf8').trim();
   } catch {
     return undefined;
   }

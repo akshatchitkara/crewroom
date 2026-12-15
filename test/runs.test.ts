@@ -1,6 +1,6 @@
 // Phase 5: starting agents. Every test uses the fake CLI in test/fixtures; no real tokens, ever.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -84,7 +84,7 @@ async function setup(opts: { config?: object; clock?: Clock; watch?: boolean } =
   writeFileSync(join(home, 'config.json'), JSON.stringify({ runs: { enabled: true, claudePath: FAKE, ...opts.config } }));
   const app = await startApp({ port: 0, home, backfillHours: 24, adapters: opts.watch ? [claudeCode] : [], runsClock: opts.clock });
   await app.ready;
-  const key = readFileSync(join(home, 'launch-key'), 'utf8').trim();
+  const key = new URL(app.openUrl).hash.replace('#key=', '');
   const post = (path: string, body: object, headers: Record<string, string> = { 'x-crewroom-ui': '1', 'x-crewroom-key': key }) =>
     fetch(`${app.url}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
   const calls = () => {
@@ -303,5 +303,21 @@ test('part B: continue a session started elsewhere: in place once it ended, othe
   const kinds = (await t.actions()).map((x) => x.action);
   assert.equal(kinds.filter((k) => k === 'run.continue').length, 2);
   assert.ok((await t.actions()).some((x) => x.action === 'run.continue' && /copy of/.test(x.result)));
+  await t.app.close();
+});
+
+test('launch key: one file per port; a background copy (port 0) writes none and never replaces it', async () => {
+  const t = await setup();
+  // setup's app is on port 0: no key file at all.
+  assert.ok(!existsSync(join(t.home, 'launch-key')));
+  const a = await startApp({ port: 4897, home: t.home, backfillHours: 0, adapters: [] });
+  const fileKey = () => readFileSync(join(t.home, 'launch-key-4897'), 'utf8').trim();
+  assert.equal(fileKey(), new URL(a.openUrl).hash.replace('#key=', ''));
+  const before = fileKey();
+  const bg = await startApp({ port: 0, home: t.home, backfillHours: 0, adapters: [] });
+  await bg.close();
+  assert.equal(fileKey(), before, 'import-style copy left the console key alone');
+  await a.close();
+  assert.ok(!existsSync(join(t.home, 'launch-key-4897')), 'removed on close');
   await t.app.close();
 });

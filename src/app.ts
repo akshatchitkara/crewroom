@@ -1,6 +1,6 @@
 // The local server: stores events, serves the UI and API, accepts hook posts.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
@@ -10,7 +10,7 @@ import type { Adapter, Running } from './core/adapter.ts';
 import { costReport } from './core/cost.ts';
 import { ROLE_FILE } from './agent-file.ts';
 import { keyedHash, loadFingerprintKey } from './core/fingerprint.ts';
-import { type Clock, newLaunchKey, Refused, Runner, sameSecret } from './runs.ts';
+import { type Clock, launchKeyFile, newLaunchKey, Refused, Runner, saveLaunchKey, sameSecret } from './runs.ts';
 import { hotFiles, promptOutcomes, roleModels, subagentOverlap } from './core/repeats.ts';
 import { allowSuggestions, cacheReport, contextOf, hookHealth, missText, startupBaseline, walkCache } from './core/insights.ts';
 import type { CrewEvent } from './core/event.ts';
@@ -89,7 +89,7 @@ export async function startApp(opts: AppOptions) {
   const running: Running[] = [];
 
   // Phase 5: agents started from the page. Off unless the owner ran `crewroom runs on`.
-  const launchKey = newLaunchKey(opts.home);
+  const launchKey = newLaunchKey();
   let listenPort = opts.port;
   const settingsFiles = (folder: string) => [userSettings(), join(folder, '.claude', 'settings.json'), join(folder, '.claude', 'settings.local.json')];
   const runner = new Runner({
@@ -428,6 +428,8 @@ export async function startApp(opts: AppOptions) {
   const address = server.address();
   const port = typeof address === 'object' && address ? address.port : opts.port;
   listenPort = port;
+  // Port 0 is a background copy (crewroom import): its key stays in memory only.
+  if (opts.port !== 0) saveLaunchKey(opts.home, port, launchKey);
 
   // The page is served from here on; recent history is read in the background, with progress.
   const progress = new Map<string, { done: number; total: number }>();
@@ -462,6 +464,11 @@ export async function startApp(opts: AppOptions) {
     async close() {
       await ready;
       await runner.shutdown();
+      try {
+        if (opts.port !== 0 && readFileSync(launchKeyFile(opts.home, port), 'utf8').trim() === launchKey) unlinkSync(launchKeyFile(opts.home, port));
+      } catch {
+        // already gone
+      }
       clearInterval(ticker);
       clearInterval(pruner);
       for (const r of running) r.stop();
