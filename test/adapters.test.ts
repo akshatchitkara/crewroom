@@ -42,7 +42,10 @@ test('codex: session, prompt, shell call with test counts, usage once, injected 
   assert.equal(all[0].session.project, '/work/api');
   assert.equal(all[0].session.branch, 'main');
   assert.ok(!all[0].text!.includes(SECRET), 'prompt secret redacted');
-  assert.deepEqual(all[1].tool, { name: 'Bash', useId: 'c1', summary: 'npm test', files: undefined });
+  assert.equal(all[1].tool?.name, 'Bash');
+  assert.equal(all[1].tool?.summary, 'npm test');
+  assert.equal(all[1].tool?.cmd?.head, 'npm test');
+  assert.equal(all[2].tool?.cmd?.hash, all[1].tool?.cmd?.hash, 'the result carries the same fingerprint');
   assert.deepEqual(all[2].tests, { passed: 7, failed: 2 });
   assert.deepEqual(all[3].usage, { in: 200, out: 500, cacheRead: 800, cacheWrite: 0 });
   assert.equal(all[3].model, 'gpt-5.5');

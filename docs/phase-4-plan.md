@@ -1,6 +1,6 @@
 # Phase 4 plan: help agents waste fewer tokens
 
-Status: **draft, waiting for the owner's approval.** Nothing in this plan is built until it is approved, together with decisions D1 to D5 below. Size: Part A (sections 1 to 10) 5 to 6 days; Part B (sections 11 to 14) 4 to 5 days. Each part ships as its own release.
+Status: **approved** by the owner on 15 Dec 2026, with D1 to D5 as recommended. Size: Part A (sections 1 to 10) 5 to 6 days; Part B (sections 11 to 14) 4 to 5 days. Each part ships as its own release.
 
 The features come from the research report of 15 Dec 2026, which ranked 14 ideas. All of them are here except an MCP server that agents could query, which needs its own decision (see "Not in phase 4").
 
@@ -146,3 +146,23 @@ Most of the money is in the prompt cache. A cold rebuild bills the whole context
 - Reading the size of CLAUDE.md or agent files. That needs a separate decision.
 - An MCP server that agents can query (tools such as `who_is_editing(path)` and `recent_failures`). It would give the model data from other sessions, so it needs a separate decision; the research ranked it last.
 - Starting or stopping agents. That would be a later opt-in phase.
+
+## Part A acceptance (15 Dec 2026)
+| # | Criterion | Result | Evidence |
+|---|---|---|---|
+| 1 | Cache miss after an idle gap, with cause and the right dollars; panel totals match | Met | Unit "cache: a cold rebuild…" ($0.8736 checked by hand); e2e timeline line "≈$0.60 (likely: idle 6 min…)" and Cost panel "2 cache rebuilds" |
+| 2 | Sub-agent misses separate from the lead's | Met | Unit "cache walk: sub-agent misses are kept apart…" |
+| 3 | Inbox countdown, then "gone cold" | Met | Unit (fake clock: 1-hour TTL, re-read $1.60); e2e "Cache warm for about N more min" |
+| 4 | Loop within 2 s; a different command clears it; Mute per session | Met | Unit loop tests; e2e "May be stuck" and Mute |
+| 5 | One suggestion for 5 prompts in 2 sessions; none for rm or git push; none if already allowed | Met | Unit and e2e (rm -rf prompts produce no card) |
+| 6 | `allow add` diff, ask, backup, one rule; `allow remove` restores | Met | Unit on the settings edit; manual run in a scratch folder (broad and destructive rules refused) |
+| 7 | Compaction markers; no command text, summary or secret stored | Met | Unit parse test (summary and hook command line absent); e2e page check |
+| 8 | No signals: no empty panels, no errors; other tools unaffected | Met | Earlier e2e unchanged; cache figures limited to Claude Code |
+| 9 | Idle burn, conflicts (not across worktrees), start-up jump, blocking hook | Met | Unit tests for each |
+| 11 | Gates green; CI on 3 OSes | Local green; CI after push | `tsc`, 47 unit, 19 e2e |
+
+**Changes from the plan, decided while building:**
+- "Fails 3 times in a row" counts consecutive runs of Bash: reads and searches in between don't reset it, a different command does. With the stricter reading ("no other tool calls in between") the detector almost never fired.
+- "Claude Code version changed" is not a likely cause yet. crewroom doesn't record the version per request; such misses show as "cause unknown".
+- On real local data (7 days): 84 rebuilds, about $86 of extra spend, mostly from idle gaps; two slow hooks; no false loop or conflict flags.
+- Fixed on the way: an empty slot on the Cost tab printed the word "null".

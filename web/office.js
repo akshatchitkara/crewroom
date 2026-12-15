@@ -328,7 +328,7 @@ export class Office {
         p.fillRect(x + 27, y - 2, 1, 2);
       }
     }
-    if (waiting) bubble(p, x + 26, y - 13 - (t ? Math.floor(t / 400) % 2 : 0));
+    if (waiting) bubble(p, x + 26, y - 13 - (t ? Math.floor(t / 400) % 2 : 0), w.cacheSoon);
   }
 }
 
@@ -341,11 +341,12 @@ function fit(c, text, max) {
   return `${s}…`;
 }
 
-function bubble(p, x, y) {
-  p.fillStyle = '#ffffff';
+// White with an amber "!"; amber with a dark "!" when the cache goes cold in under a minute.
+function bubble(p, x, y, urgent) {
+  p.fillStyle = urgent ? '#ffb020' : '#ffffff';
   p.fillRect(x, y, 8, 9);
   p.fillRect(x + 2, y + 9, 2, 2);
-  p.fillStyle = '#ffb020';
+  p.fillStyle = urgent ? '#14161b' : '#ffb020';
   p.fillRect(x + 3, y + 1, 2, 5);
   p.fillRect(x + 3, y + 7, 2, 1);
 }

@@ -50,3 +50,9 @@ export function estimateUsd(model: string | undefined, t: Tokens): number | unde
   const w5m = t.cacheWrite - w1h;
   return (t.in * p.input + t.out * p.output + t.cacheRead * p.cacheRead + w5m * p.input * 1.25 + w1h * p.input * 2) / 1e6;
 }
+
+/** Context window in tokens: 1M for the current Claude models, 200k for Haiku 4.5; undefined when unknown. */
+export function contextWindow(model: string | undefined): number | undefined {
+  if (!priceFor(model)) return undefined;
+  return /haiku-4-5/.test(model!) ? 200_000 : 1_000_000;
+}

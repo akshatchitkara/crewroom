@@ -8,6 +8,8 @@ import { extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Adapter, Running } from './core/adapter.ts';
 import { costReport } from './core/cost.ts';
+import { loadFingerprintKey } from './core/fingerprint.ts';
+import { allowSuggestions, cacheReport, contextOf, hookHealth, missText, startupBaseline, walkCache } from './core/insights.ts';
 import type { CrewEvent } from './core/event.ts';
 import { RETENTION_DAYS, Store } from './core/store.ts';
 import { MARKER, pluginEnabled } from './hooks-install.ts';
@@ -42,6 +44,7 @@ export function ensureToken(home: string): string {
 export async function startApp(opts: AppOptions) {
   const log = opts.log ?? (() => {});
   const token = ensureToken(opts.home);
+  loadFingerprintKey(opts.home);
   const store = new Store(join(opts.home, 'crewroom.db'));
   const state = new State();
   const clients = new Set<ServerResponse>();
@@ -49,6 +52,7 @@ export async function startApp(opts: AppOptions) {
   const stateFloor = () => new Date(Date.now() - backfillMs).toISOString();
   let changed = false;
   let costCache: { key: string; at: number; body: unknown } | undefined;
+  let insightsCache: { key: string; at: number; body: unknown } | undefined;
   const importStatus = { running: false, done: 0, total: 0, finishedAt: null as string | null, error: null as string | null };
 
   const pruned = store.prune(RETENTION_DAYS);
@@ -61,7 +65,9 @@ export async function startApp(opts: AppOptions) {
     if (e.ts >= stateFloor()) state.apply(e);
     changed = true;
     costCache = undefined;
+    insightsCache = undefined;
   };
+  const userSettings = () => join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'settings.json');
 
   const running: Running[] = [];
   for (const a of opts.adapters) running.push(await a.start(emit, { backfillMs, offsets: { get: (p) => store.getOffset(p), set: (p, o) => store.setOffset(p, o) } }));
@@ -134,19 +140,54 @@ export async function startApp(opts: AppOptions) {
     return Buffer.concat(chunks).toString('utf8');
   };
 
-  const cost = (range: string) => {
+  const sinceFor = (range: string) => {
     const now = new Date();
-    const since =
-      range === 'today' ? new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString()
+    return range === 'today' ? new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString()
       : range === '7d' ? new Date(now.getTime() - 7 * 86_400_000).toISOString()
       : range === 'all' ? null
       : new Date(now.getTime() - 30 * 86_400_000).toISOString();
+  };
+  const cost = (range: string) => {
+    const since = sinceFor(range);
     if (costCache && costCache.key === range && Date.now() - costCache.at < 30_000) return costCache.body;
     const events = store.costEvents(since ?? '');
     const usage = events.filter((e) => e.kind === 'usage');
     const sessions = [...new Set(events.map((e) => e.session.id))];
     const body = costReport({ since, usage, latestCost: store.latestCosts(sessions), sessionUsage: store.usageOf(sessions), project: (s) => state.project(s) });
     costCache = { key: range, at: Date.now(), body };
+    return body;
+  };
+
+  // Allow rules already in the user's settings and the project's, so a covered command is never suggested again.
+  const rulesFor = (project: string | undefined) => {
+    const files = [userSettings(), ...(project ? [join(project, '.claude', 'settings.json'), join(project, '.claude', 'settings.local.json')] : [])];
+    return files.flatMap((f) => {
+      try {
+        const allow = JSON.parse(readFileSync(f, 'utf8'))?.permissions?.allow;
+        return Array.isArray(allow) ? allow.filter((r: unknown): r is string => typeof r === 'string') : [];
+      } catch {
+        return [];
+      }
+    });
+  };
+  const sessionName = (id: string) => {
+    const s = state.sessions.get(id);
+    return s?.title ?? s?.project?.split(/[\\/]/).filter(Boolean).slice(-2).join('/') ?? id.slice(0, 8);
+  };
+  // Phase 4 history views: cache panel, start-up baseline, hook health, allow suggestions.
+  const insights = (range: string) => {
+    if (insightsCache && insightsCache.key === range && Date.now() - insightsCache.at < 30_000) return insightsCache.body;
+    const since = sinceFor(range) ?? '';
+    const day90 = new Date(Date.now() - RETENTION_DAYS * 86_400_000).toISOString();
+    const week = new Date(Date.now() - 7 * 86_400_000).toISOString();
+    const body = {
+      // Cache figures follow Claude's prompt-cache rules, so other tools are left out.
+      cache: cacheReport(store.kindsSince(['usage', 'compact'], since).filter((e) => e.runtime === 'claude-code'), sessionName),
+      baseline: startupBaseline(store.firstUsages(day90).filter((e) => e.runtime === 'claude-code').map((e) => ({ session: e.session.id, project: e.session.project ?? state.project(e.session.id), ts: e.ts, tokens: contextOf(e.usage!) }))),
+      hooks: hookHealth(store.kindsSince(['hook', 'tool.start'], since)),
+      suggestions: allowSuggestions(store.kindsSince(['needs_input'], week), rulesFor),
+    };
+    insightsCache = { key: range, at: Date.now(), body };
     return body;
   };
 
@@ -186,6 +227,7 @@ export async function startApp(opts: AppOptions) {
             } finally {
               importStatus.running = false;
               costCache = undefined;
+              insightsCache = undefined;
             }
           })();
         }
@@ -201,8 +243,16 @@ export async function startApp(opts: AppOptions) {
           const session = url.searchParams.get('session');
           if (!session) return send(res, 400, { error: 'session required' });
           const agent = url.searchParams.get('agent');
-          return send(res, 200, store.timeline(session, agent === null ? undefined : agent === 'lead' ? null : agent, 300));
+          const who = agent === null ? undefined : agent === 'lead' ? null : agent;
+          const events: (CrewEvent | { kind: 'cache.miss'; ts: string; text: string })[] = store.timeline(session, who, 300);
+          // Cache rebuilds are worked out from the session's requests, not stored.
+          const { misses } = walkCache(store.sessionKinds(session, ['usage', 'compact']).filter((e) => e.runtime === 'claude-code'));
+          for (const m of misses) if (who === undefined || m.agent === who) events.push({ kind: 'cache.miss', ts: m.ts, text: missText(m) });
+          events.sort((a, b) => b.ts.localeCompare(a.ts));
+          return send(res, 200, events.slice(0, 300));
         }
+        case '/api/insights':
+          return send(res, 200, insights(url.searchParams.get('range') ?? '30d'));
         case '/api/cost':
           return send(res, 200, cost(url.searchParams.get('range') ?? '30d'));
         case '/api/import':

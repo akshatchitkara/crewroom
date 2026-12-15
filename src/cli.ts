@@ -4,6 +4,7 @@
 //   crewroom import                          read all history into the local database
 //   crewroom hooks install [--tool claude|codex|copilot] [--scope user|project] [--yes] [--port N]
 //   crewroom hooks remove  [--tool claude|codex|copilot] [--scope user|project] [--yes]
+//   crewroom allow add|remove '<rule>' [--scope local|project|user] [--yes]
 import { spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -16,7 +17,8 @@ import { codex, codexHome } from './adapters/codex/index.ts';
 import { COPILOT_HOOK_EVENTS } from './adapters/copilot/hooks.ts';
 import { copilot, copilotHome } from './adapters/copilot/index.ts';
 import { startApp } from './app.ts';
-import { copilotHooksFile, hasCrewroom, HOOK_EVENTS, hookCommand, PLUGIN_ID, pluginEnabled, withCrewroom, withoutCrewroom } from './hooks-install.ts';
+import { isNarrowRule } from './core/fingerprint.ts';
+import { copilotHooksFile, hasCrewroom, HOOK_EVENTS, hookCommand, PLUGIN_ID, pluginEnabled, withAllowRule, withCrewroom, withoutAllowRule, withoutCrewroom } from './hooks-install.ts';
 import { rmSync } from 'node:fs';
 
 const { values, positionals } = parseArgs({
@@ -25,7 +27,7 @@ const { values, positionals } = parseArgs({
     port: { type: 'string' },
     open: { type: 'boolean', default: true },
     'no-open': { type: 'boolean' },
-    scope: { type: 'string', default: 'user' },
+    scope: { type: 'string' },
     tool: { type: 'string', default: 'claude' },
     yes: { type: 'boolean', short: 'y' },
     help: { type: 'boolean', short: 'h' },
@@ -47,6 +49,9 @@ function usage(): never {
   crewroom hooks remove  [--scope user|project]   take them out again
   crewroom hooks install --tool codex             the same for Codex CLI (~/.codex/hooks.json); experimental
   crewroom hooks install --tool copilot           the same for Copilot CLI (~/.copilot/hooks/crewroom.json); experimental
+  crewroom allow add '<rule>' [--scope local|project|user]
+                                                  add a narrow permission rule crewroom suggested (default: local)
+  crewroom allow remove '<rule>' [--scope ...]    take it out again
 
 Data lives in ${HOME}. Nothing leaves this machine.`);
   process.exit(0);
@@ -139,7 +144,7 @@ async function hooks(action: string | undefined) {
     console.error(`Unknown tool "${values.tool}". Use claude, codex or copilot.`);
     process.exit(2);
   }
-  const path = settingsPath(values.scope!);
+  const path = settingsPath(values.scope ?? 'user');
   let settings: Record<string, unknown> = {};
   if (existsSync(path)) {
     try {
@@ -193,6 +198,32 @@ async function hooks(action: string | undefined) {
   console.log(action === 'install' ? 'Installed. Start crewroom to see permission prompts in the inbox.' : 'Removed.');
 }
 
+/** Adds or removes one narrow allow rule, as suggested in crewroom's inbox. Shows the change, asks, backs up. */
+async function allow(action: string | undefined, rule: string | undefined) {
+  if ((action !== 'add' && action !== 'remove') || !rule) usage();
+  const scope = values.scope ?? 'local';
+  const path = scope === 'local' ? resolve('.claude', 'settings.local.json') : scope === 'project' ? resolve('.claude', 'settings.json') : scope === 'user' ? settingsPath('user') : '';
+  if (!path) {
+    console.error(`Unknown scope "${scope}". Use local, project or user.`);
+    process.exit(2);
+  }
+  // Only rules crewroom itself would suggest: one program and subcommand, nothing destructive.
+  if (action === 'add' && !isNarrowRule(rule)) {
+    console.error(`crewroom only adds narrow rules such as 'Bash(npm run test *)'. "${rule}" is not one, so nothing was changed.`);
+    process.exit(2);
+  }
+  const settings = readJson(path) as Record<string, any>;
+  const next = action === 'add' ? withAllowRule(settings, rule) : withoutAllowRule(settings, rule);
+  if (JSON.stringify(next) === JSON.stringify(settings)) {
+    console.log(action === 'add' ? `${rule} is already allowed in ${path}.` : `${rule} is not in ${path}.`);
+    return;
+  }
+  console.log(`${action === 'add' ? 'Add to' : 'Remove from'} permissions.allow in ${path}:\n  ${action === 'add' ? '+' : '-'} "${rule}"`);
+  if (!(await confirm('Write this change?'))) return console.log('Nothing was changed.');
+  backupAndWrite(path, JSON.stringify(next, null, 2) + '\n');
+  console.log(action === 'add' ? 'Done. New Claude Code sessions use it.' : 'Removed.');
+}
+
 async function importAll() {
   // Same database as the running console; WAL mode lets both write. Port 0: no clash with a running console.
   const app = await startApp({ port: 0, home: HOME, backfillHours: 0, adapters });
@@ -233,6 +264,7 @@ try {
   if (!cmd) await serve();
   else if (cmd === 'import') await importAll();
   else if (cmd === 'hooks') await hooks(sub);
+  else if (cmd === 'allow') await allow(sub, positionals[2]);
   else usage();
 } catch (err) {
   const msg = String((err as Error)?.message ?? err);

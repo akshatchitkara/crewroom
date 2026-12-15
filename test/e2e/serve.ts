@@ -39,6 +39,29 @@ writeFileSync(join(sub, 'agent-tester1.jsonl'), [
   { ...base('s-shop', shop, at(5)), type: 'assistant', uuid: 'sa1', agentId: 'tester1', message: { id: 'sm1', model: 'claude-opus-5-5', usage: { input_tokens: 10, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, content: [{ type: 'tool_use', id: 'st1', name: 'Read', input: { file_path: '/work/shop/src/cart.ts' } }] } },
 ].map(line).join('\n') + '\n');
 
+// Phase 4: a session that compacts, rebuilds its cache twice, fails the same command
+// three times, wakes up with nobody asking, and edits a file another session edits.
+const opus = (id: string, u: object, content: object[] = []) => ({ id, model: 'claude-opus-5-5', usage: { input_tokens: 10, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, ...u }, content });
+const failRun = (n: number, secondsAgo: number) => [
+  { ...base('s-loop', shop, at(secondsAgo)), type: 'assistant', uuid: `la${n}`, requestId: `lr${n}`, message: { id: `lm${n}`, model: 'claude-opus-5-5', content: [{ type: 'tool_use', id: `lt${n}`, name: 'Bash', input: { command: 'npm run test:payments', description: 'Run payment tests' } }] } },
+  { ...base('s-loop', shop, at(secondsAgo - 1)), type: 'user', uuid: `lu${n}`, toolUseResult: {}, message: { content: [{ type: 'tool_result', tool_use_id: `lt${n}`, is_error: true, content: 'Error: exit code 1' }] } },
+];
+session(shop, 's-loop', [
+  { type: 'custom-title', sessionId: 's-loop', customTitle: 'Payment retry' },
+  { ...base('s-loop', shop, at(400)), type: 'user', uuid: 'lp1', promptId: 'lpp1', message: { content: 'Add retries to the payment client' } },
+  { ...base('s-loop', shop, at(399)), type: 'assistant', uuid: 'l1', requestId: 'r1', message: opus('m1', { cache_creation_input_tokens: 120000 }) },
+  { ...base('s-loop', shop, at(398)), type: 'assistant', uuid: 'l2', requestId: 'r2', message: opus('m2', { cache_read_input_tokens: 120000 }) },
+  { ...base('s-loop', shop, at(397)), type: 'system', subtype: 'compact_boundary', uuid: 'lc1', content: 'summary text never read', compactMetadata: { trigger: 'auto', preTokens: 262000, postTokens: 31000, durationMs: 9000 } },
+  { ...base('s-loop', shop, at(396)), type: 'assistant', uuid: 'l3', requestId: 'r3', message: opus('m3', { cache_creation_input_tokens: 31000 }) },
+  ...failRun(1, 390), ...failRun(2, 388), ...failRun(3, 386),
+  { ...base('s-loop', shop, at(20)), type: 'assistant', uuid: 'l4', requestId: 'r4', message: opus('m4', { cache_creation_input_tokens: 125000 }, [{ type: 'tool_use', id: 'le1', name: 'Edit', input: { file_path: '/work/shop/src/cart.ts', old_string: 'a', new_string: 'b' } }]) },
+]);
+// The checkout session edits the same file in the same folder: an edit conflict.
+session(shop, 's-shop-edit', [
+  { type: 'custom-title', sessionId: 's-shop-edit', customTitle: 'Cart cleanup' },
+  { ...base('s-shop-edit', shop, at(15)), type: 'assistant', uuid: 'ce1', requestId: 'cr1', message: { id: 'cm1', model: 'claude-opus-5-5', content: [{ type: 'tool_use', id: 'cet1', name: 'Write', input: { file_path: '/work/shop/src/cart.ts', content: 'x' } }] } },
+]);
+
 session('/work/blog', 's-blog', [
   { type: 'ai-title', sessionId: 's-blog', aiTitle: 'Blog post draft' },
   { ...base('s-blog', '/work/blog', at(30)), type: 'user', uuid: 'b1', promptId: 'bp1', message: { content: 'Write the launch post' } },

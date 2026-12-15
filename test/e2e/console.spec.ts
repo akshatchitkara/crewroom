@@ -68,7 +68,7 @@ test('a permission prompt reaches the inbox within a second and clears when answ
   await expect(page.locator('#inbox-list').getByText('Claude needs your permission to use Bash', { exact: true })).toBeVisible({ timeout: 1500 });
   expect(Date.now() - sent).toBeLessThan(1500);
   await expect(page).toHaveTitle('(1) crewroom');
-  await expect(page.getByRole('button', { name: 'Copy resume command' })).toBeVisible();
+  await expect(page.locator('#inbox-list').getByRole('button', { name: 'Copy resume command' })).toBeVisible();
 
   await hook(request, { session_id: 's-blog', hook_event_name: 'UserPromptSubmit', prompt: 'yes, go ahead', prompt_id: 'bp2' });
   await expect(page.getByText('Nothing needs you right now.')).toBeVisible();
@@ -179,6 +179,73 @@ test('Codex and Copilot sessions show with their tool, needs-you items and resum
   await post('/api/hook/copilot/sessionEnd', { sessionId: 'cp-web', reason: 'complete' });
   await expect(cx).toHaveCount(0);
   await expect(cp).toHaveCount(0);
+});
+
+test('phase 4: board signals, timeline cache lines, worth-a-look items and the warm-cache clock', async ({ page, request }) => {
+  await page.goto('/');
+  const row = page.getByRole('row', { name: /Payment retry/ });
+  await expect(row).toContainText('looping');
+  await expect(row).toContainText('2 agents editing src/cart.ts');
+  await expect(row).toContainText("spending while you're away");
+  await expect(row).toContainText('13%'); // 125k of a 1M window
+
+  await row.click();
+  const tl = page.locator('#timeline');
+  await expect(tl).toContainText('Cache rebuilt: 125k tokens, ≈$0.60 (likely: idle 6 min, cache lasts 5 min)');
+  await expect(tl).toContainText('Cache rebuilt: 31k tokens');
+  await expect(tl).toContainText('(likely: right after a compaction)');
+  await expect(tl).toContainText('Auto-compacted: 262k → 31k tokens');
+  expect(await page.content()).not.toContain('summary text never read');
+
+  await page.getByRole('tab', { name: /Inbox/ }).click();
+  const worth = page.locator('#worth-list');
+  await expect(worth.getByRole('heading', { name: 'Worth a look' })).toBeVisible();
+  const stuck = worth.locator('.inbox-item', { hasText: 'May be stuck' });
+  await expect(stuck).toContainText('Same command failed 3 times in a row (npm run test:payments)');
+  await expect(worth.locator('.inbox-item', { hasText: 'Edit conflict' })).toContainText('/work/shop/src/cart.ts');
+  await expect(worth.locator('.inbox-item', { hasText: "Spending while you're away" })).toBeVisible();
+
+  // Warm-cache clock on a waiting session.
+  await hook(request, { session_id: 's-loop', hook_event_name: 'Notification', notification_type: 'permission_prompt', cwd: '/work/shop', message: 'Claude needs your permission to use Bash' });
+  await expect(page.locator('#inbox-list .inbox-item', { hasText: 'Payment retry' })).toContainText(/Cache warm for about [1-5] more min/);
+
+  // Mute hides the loop for this session only.
+  await stuck.getByRole('button', { name: 'Mute for this session' }).click();
+  await expect(worth.locator('.inbox-item', { hasText: 'May be stuck' })).toHaveCount(0);
+  await page.getByRole('tab', { name: 'Board' }).click();
+  await expect(page.getByRole('row', { name: /Payment retry/ })).not.toContainText('looping');
+  await page.evaluate(() => localStorage.removeItem('crewroom-muted'));
+  await hook(request, { session_id: 's-loop', hook_event_name: 'UserPromptSubmit', prompt: 'ok', prompt_id: 'lp9' });
+});
+
+test('phase 4: a permission prompt that keeps coming back becomes a narrow allow-rule suggestion', async ({ page, request }) => {
+  const ask = (session: string, i: number, command: string) =>
+    hook(request, { session_id: session, hook_event_name: 'PermissionRequest', cwd: session === 's-blog' ? '/work/blog' : '/work/shop', tool_name: 'Bash', tool_input: { command, description: `run ${i}` } });
+  for (let i = 0; i < 3; i++) await ask('s-shop', i, 'npm run lint -- --fix');
+  for (let i = 3; i < 5; i++) await ask('s-blog', i, 'npm run lint');
+  for (let i = 0; i < 5; i++) await ask(i % 2 ? 's-shop' : 's-blog', i, 'rm -rf dist');
+  await page.goto('/');
+  await page.getByRole('tab', { name: /Inbox/ }).click();
+  const card = page.locator('#worth-list .inbox-item', { hasText: 'Suggested allow rule' });
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText('Asked for permission 5 times in 7 days, in 2 sessions');
+  await expect(card.getByRole('button', { name: 'Copy command' })).toHaveAttribute('data-command', "cd '/work/shop' && npx crewroom allow add 'Bash(npm run lint *)' --scope local");
+  await card.getByRole('combobox').selectOption('user');
+  await expect(card.getByRole('button', { name: 'Copy command' })).toHaveAttribute('data-command', "npx crewroom allow add 'Bash(npm run lint *)' --scope user");
+  for (const s of ['s-shop', 's-blog']) await hook(request, { session_id: s, hook_event_name: 'UserPromptSubmit', prompt: 'ok', prompt_id: `pa-${s}` });
+});
+
+test('phase 4: cost tab shows the cache, start-up and hook health panels', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('tab', { name: 'Cost' }).click();
+  const body = page.locator('#cost-insights');
+  await expect(page.locator('#cost-body')).not.toContainText('null'); // empty slots never print as text
+  await expect(body.getByRole('heading', { name: 'Cache' })).toBeVisible();
+  await expect(body).toContainText(/2 cache rebuilds, about \$0\.7\d more than warm reads would have cost/);
+  await expect(body.getByRole('row', { name: /Payment retry/ })).toContainText('2');
+  await expect(body.getByRole('heading', { name: 'Start-up context' })).toBeVisible();
+  await expect(body.getByRole('heading', { name: 'Hook health' })).toBeVisible();
+  await expect(body.getByRole('row', { name: /PostToolUse:Bash/ })).toContainText('1 (100%)');
 });
 
 for (const tab of ['Board', 'Inbox', 'Cost', 'Office']) {

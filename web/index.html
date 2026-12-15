@@ -34,6 +34,8 @@
   .working { color: var(--work); } .waiting { color: var(--warn); } .idle { color: var(--muted); } .ended { color: #8b93a1; }
   .muted { color: var(--muted); } .warn { color: var(--warn); } .bad { color: var(--bad); }
   .badge { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; margin-left: 4px; }
+  .badge.warn { color: var(--warn); border-color: #5a4515; display: inline-block; white-space: nowrap; margin-top: 2px; }
+  .signals { margin-top: 2px; } .signals .badge:first-child { margin-left: 0; }
   .toolbar { display: flex; gap: 12px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
   ol.timeline { list-style: none; margin: 0; padding: 0; font-size: 12.5px; max-height: 70vh; overflow: auto; }
   ol.timeline li { padding: 4px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 76px 1fr; gap: 8px; word-break: break-word; }
@@ -82,6 +84,7 @@
       <h2>Needs you</h2>
       <div id="hooks-notice"></div>
       <div id="inbox-list"></div>
+      <div id="worth-list"></div>
     </section>
 
     <section role="tabpanel" id="cost" aria-labelledby="tab-cost" class="panel" hidden>

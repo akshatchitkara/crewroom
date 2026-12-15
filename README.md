@@ -79,12 +79,37 @@ Both show tokens but no dollar figure for now: Copilot is billed per request, an
   - Click anyone to open their timeline.
   - A text list under the drawing gives the same information for keyboard and screen-reader users.
 
+## Wasted tokens
+
+crewroom points at places where agents spend tokens for nothing, across every session and sub-agent. Everything is worked out from data it already reads, so it spends no tokens itself.
+
+- **Cache rebuilds.** When a session's prompt cache goes cold, the whole context is billed again at 1.25× or 2× the input price. The Timeline shows each rebuild with its cost and a likely cause: you were away longer than the cache lasts, the model was switched, or the session was just compacted. The Cost tab adds them up per session and sub-agent.
+- **Warm-cache clock.** Each item waiting in the Inbox says how long its cache stays warm, then what answering will cost once it has gone cold.
+- **Loops.** "Same command failed 3 times in a row" or "same tests failing" shows on the Board and in the Inbox's *Worth a look* section, which has a Mute button for deliberate red-green work.
+- **Edit conflicts.** Two agents editing the same file in the same folder. Worktrees don't count.
+- **Spending while you're away.** Requests with no prompt from you, e.g. from `/loop`, background check-ins or idle compaction.
+- **Context gauge and compactions.** The Board shows how full each session's context is, and the Timeline marks each compaction.
+- **Start-up context and hook health.** These Cost-tab panels track the tokens every session starts with, and how slow each hook is and how often it blocks.
+- **Allow rules for prompts you keep seeing.** A Bash command asked for 5 or more times in a week, in 2 or more sessions, becomes a suggestion with a command to copy:
+
+  ```sh
+  npx crewroom allow add 'Bash(npm run test *)' --scope local   # or project, or user
+  npx crewroom allow remove 'Bash(npm run test *)'
+  ```
+
+  The command shows the change, asks first and keeps a backup. crewroom only adds narrow rules (one program and subcommand) and never suggests destructive or network commands.
+
+To spot repeats, crewroom keeps each Bash command's program and subcommand (e.g. `npm run test`) and a keyed hash of it that only matches on this machine. The command itself is never stored.
+
 ## Privacy
 
 - Listens on 127.0.0.1 only. Requests with any other Host header are rejected, and hook posts need a token kept in a 0600 file.
 - Never reads request bodies or file contents. Tool output is read only to count tests, and is never stored.
 - Prompts are kept in full, with secrets hidden first; `.env` paths become `[secret file]`.
 - Data lives in `~/.crewroom/` (database mode 0600). Events older than 90 days are removed.
+- From `system` records it reads only compaction sizes and Stop-hook times (the hook script's file name, never its command line).
+- Bash commands are kept as program and subcommand plus a keyed hash (key in `~/.crewroom/fingerprint-key`, mode 0600), never in full.
+- The only files crewroom changes are the ones you approve on the command line: hook settings and allow rules, each with a backup.
 - No telemetry.
 
 ## Development

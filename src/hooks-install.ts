@@ -68,3 +68,21 @@ export function copilotHooksFile(port: number, headerFile: string, events: reado
     hooks: Object.fromEntries(events.map((e) => [e, [{ type: 'command', bash: hookCommand(port, headerFile, `/api/hook/copilot/${e}`), timeoutSec: 2 }]])),
   };
 }
+
+/** Settings with one more permissions.allow rule (unchanged if it is already there). Other keys are kept. */
+export function withAllowRule(settings: Record<string, any>, rule: string): Record<string, any> {
+  const permissions = { ...(settings.permissions ?? {}) };
+  const allow: unknown[] = Array.isArray(permissions.allow) ? [...permissions.allow] : [];
+  if (!allow.includes(rule)) allow.push(rule);
+  return { ...settings, permissions: { ...permissions, allow } };
+}
+
+/** Settings without that rule; an empty allow list (and then empty permissions) is removed. */
+export function withoutAllowRule(settings: Record<string, any>, rule: string): Record<string, any> {
+  if (!Array.isArray(settings.permissions?.allow)) return settings;
+  const allow = settings.permissions.allow.filter((r: unknown) => r !== rule);
+  const { allow: _drop, ...restPermissions } = settings.permissions;
+  const permissions = allow.length ? { ...restPermissions, allow } : restPermissions;
+  const { permissions: _p, ...rest } = settings;
+  return Object.keys(permissions).length ? { ...rest, permissions } : rest;
+}

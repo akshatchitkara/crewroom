@@ -103,6 +103,24 @@ export class Store {
     return sessions.flatMap((s) => (stmt.all(s) as { json: string }[]).map((r) => JSON.parse(r.json)));
   }
 
+  /** Events of the given kinds since ts, oldest first. */
+  kindsSince(kinds: string[], sinceTs: string): CrewEvent[] {
+    const marks = kinds.map(() => '?').join(', ');
+    return (this.db.prepare(`SELECT json FROM events WHERE kind IN (${marks}) AND ts >= ? ORDER BY ts, rowid`).all(...kinds, sinceTs) as { json: string }[]).map((r) => JSON.parse(r.json));
+  }
+
+  /** One session's events of the given kinds, oldest first. */
+  sessionKinds(session: string, kinds: string[]): CrewEvent[] {
+    const marks = kinds.map(() => '?').join(', ');
+    return (this.db.prepare(`SELECT json FROM events WHERE session = ? AND kind IN (${marks}) ORDER BY ts, rowid`).all(session, ...kinds) as { json: string }[]).map((r) => JSON.parse(r.json));
+  }
+
+  /** The first request of each session's lead since ts: its size is the session's start-up context. */
+  firstUsages(sinceTs: string): CrewEvent[] {
+    return (this.db.prepare(`SELECT json FROM events e WHERE kind = 'usage' AND agent IS NULL AND ts >= ?
+      AND rowid = (SELECT rowid FROM events WHERE session = e.session AND kind = 'usage' AND agent IS NULL ORDER BY ts, rowid LIMIT 1)`).all(sinceTs) as { json: string }[]).map((r) => JSON.parse(r.json));
+  }
+
   getOffset(path: string): number | undefined {
     const r = this.offsetGet.get(path) as { offset: number } | undefined;
     return r?.offset;

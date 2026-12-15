@@ -1,6 +1,7 @@
 // Claude Code hook payloads -> CrewEvents. Hooks add what transcripts cannot show:
 // waiting on you, session end, and the exact moment a tool call starts.
 import { type CrewEvent, eventId } from '../../core/event.ts';
+import { fingerprint } from '../../core/fingerprint.ts';
 import { clip, redact, safePath } from '../../core/redact.ts';
 import { RUNTIME } from './parse.ts';
 import { looksLikeTestRun, parseTestCounts } from './tests.ts';
@@ -61,6 +62,9 @@ export function fromHook(payload: unknown): CrewEvent[] {
       const e = base('needs_input', name);
       const summary = toolName === 'Bash' ? input.description || input.command : files[0];
       e.needs = { type: 'permission', text: clip(redact(`Allow ${toolName}${typeof summary === 'string' && summary ? `: ${summary}` : ''}?`), 200) };
+      // The command's head lets crewroom suggest a narrow allow rule for prompts that keep coming back.
+      const cmd = toolName === 'Bash' && typeof input.command === 'string' ? fingerprint(input.command) : undefined;
+      if (cmd) e.tool = { name: 'Bash', cmd };
       return [e];
     }
     case 'Notification': {

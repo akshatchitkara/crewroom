@@ -12,6 +12,7 @@ export type Kind =
   | 'cost'
   | 'title'
   | 'hook'
+  | 'compact'
   | 'session.end';
 
 export interface Capabilities {
@@ -31,7 +32,7 @@ export interface CrewEvent {
   session: { id: string; project?: string; branch?: string; entry?: string };
   agent?: { id: string; type?: string; description?: string } | null;
   model?: string;
-  tool?: { name: string; useId?: string; summary?: string; files?: string[]; ok?: boolean };
+  tool?: { name: string; useId?: string; summary?: string; files?: string[]; ok?: boolean; cmd?: { head: string; hash: string } };
   tests?: { passed: number; failed: number };
   usage?: { in: number; out: number; cacheRead: number; cacheWrite: number; cacheWrite1h?: number };
   costUsd?: number;
@@ -39,6 +40,8 @@ export interface CrewEvent {
   costByModel?: Record<string, number>;
   needs?: { type: 'permission' | 'question' | 'idle'; text?: string };
   text?: string;
+  /** A context compaction: tokens before and after (metadata only, never the summary). */
+  compact?: { trigger?: string; pre: number; post: number; ms?: number };
   hook?: { event?: string; name?: string; exitCode?: number; ms?: number; blocked?: boolean };
 }
 

@@ -5,6 +5,7 @@
 // The format is internal to Codex and changes between releases, so unknown types
 // are counted, never fatal. Tool output is read only to count tests; it is never stored.
 import { type CrewEvent, eventId } from '../../core/event.ts';
+import { fingerprint } from '../../core/fingerprint.ts';
 import { clip, redact, safePath } from '../../core/redact.ts';
 import { looksLikeTestRun, parseTestCounts } from '../claude-code/tests.ts';
 
@@ -28,6 +29,7 @@ export interface CodexContext {
   toolNames: Map<string, string>;
   /** Shell command per call id, kept only to decide whether its output is a test run. */
   commands: Map<string, string>;
+  cmds?: Map<string, { head: string; hash: string }>;
 }
 
 export function newCodexContext(fallbackSessionId: string): CodexContext {
@@ -136,7 +138,9 @@ function fromResponseItem(p: Rec, ctx: CodexContext, base: (k: CrewEvent['kind']
       if (command) ctx.commands.set(callId, command);
       const e = base('tool.start', callId);
       e.model = ctx.model;
-      e.tool = { name: label, useId: callId, summary, files };
+      const cmd = command ? fingerprint(command) : undefined;
+      if (cmd) (ctx.cmds ??= new Map()).set(callId, cmd);
+      e.tool = { name: label, useId: callId, summary, files, ...(cmd ? { cmd } : {}) };
       out.push(e);
       break;
     }
@@ -148,7 +152,9 @@ function fromResponseItem(p: Rec, ctx: CodexContext, base: (k: CrewEvent['kind']
       const e = base('tool.end', callId);
       const output = p.output;
       const ok = typeof output === 'object' && output !== null && typeof output.success === 'boolean' ? output.success : !/^error|exit code: [1-9]/i.test(outputText(output).slice(0, 200));
-      e.tool = { name, useId: callId, ok };
+      const cmd = ctx.cmds?.get(callId);
+      ctx.cmds?.delete(callId);
+      e.tool = { name, useId: callId, ok, ...(cmd ? { cmd } : {}) };
       const command = ctx.commands.get(callId);
       if (command && looksLikeTestRun(command)) {
         const tests = parseTestCounts(outputText(output));

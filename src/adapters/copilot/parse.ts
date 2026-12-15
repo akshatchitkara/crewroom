@@ -4,6 +4,7 @@
 // session-state/<id>/events.jsonl is {"type", "id", "timestamp", "data": {...}}.
 // Unknown types are counted, never fatal. Tool output is read only to count tests.
 import { type CrewEvent, eventId } from '../../core/event.ts';
+import { fingerprint } from '../../core/fingerprint.ts';
 import { clip, redact, safePath } from '../../core/redact.ts';
 import { looksLikeTestRun, parseTestCounts } from '../claude-code/tests.ts';
 
@@ -20,6 +21,7 @@ export interface CopilotContext {
   lastTs: string;
   toolNames: Map<string, string>;
   commands: Map<string, string>;
+  cmds?: Map<string, { head: string; hash: string }>;
 }
 
 export function newCopilotContext(sessionId: string): CopilotContext {
@@ -99,7 +101,9 @@ export function parseCopilotLine(line: string, ctx: CopilotContext): LineResult 
       if (command) ctx.commands.set(callId, `${command} ${args.description ?? ''}`);
       const e = base('tool.start', callId);
       e.model = ctx.model;
-      e.tool = { name: label, useId: callId, summary: typeof summary === 'string' && summary ? clip(redact(summary), 120) : undefined, files: files.length ? files : undefined };
+      const cmd = command ? fingerprint(command) : undefined;
+      if (cmd) (ctx.cmds ??= new Map()).set(callId, cmd);
+      e.tool = { name: label, useId: callId, summary: typeof summary === 'string' && summary ? clip(redact(summary), 120) : undefined, files: files.length ? files : undefined, ...(cmd ? { cmd } : {}) };
       events.push(e);
       break;
     }
@@ -107,7 +111,9 @@ export function parseCopilotLine(line: string, ctx: CopilotContext): LineResult 
       const callId = typeof d.toolCallId === 'string' ? d.toolCallId : undefined;
       if (!callId) break;
       const e = base('tool.end', callId);
-      e.tool = { name: ctx.toolNames.get(callId) ?? 'unknown', useId: callId, ok: !d.error && d.success !== false };
+      const cmd = ctx.cmds?.get(callId);
+      ctx.cmds?.delete(callId);
+      e.tool = { name: ctx.toolNames.get(callId) ?? 'unknown', useId: callId, ok: !d.error && d.success !== false, ...(cmd ? { cmd } : {}) };
       const command = ctx.commands.get(callId);
       if (command && looksLikeTestRun(command)) {
         const r = d.result ?? {};
