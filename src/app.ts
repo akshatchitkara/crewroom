@@ -297,7 +297,7 @@ export async function startApp(opts: AppOptions) {
       }
 
       // Every other run action: the page's header and Origin, plus the launch key from the link.
-      const runPath = url.pathname.match(/^\/api\/(runs(?:\/stop-all|\/([0-9a-f-]{36})\/(followup|stop))?|permissions\/([0-9a-f-]{36}))$/);
+      const runPath = url.pathname.match(/^\/api\/(runs(?:\/stop-all|\/continue|\/([0-9a-f-]{36})\/(followup|stop))?|permissions\/([0-9a-f-]{36}))$/);
       if (req.method === 'POST' && runPath) {
         if (!sameOrigin(req) || !sameSecret(req.headers['x-crewroom-key'], launchKey)) return send(res, 403, { error: 'forbidden' });
         const raw = await readBody(req);
@@ -312,8 +312,19 @@ export async function startApp(opts: AppOptions) {
         try {
           if (runPath[4]) return runner.answer(runPath[4], body.behavior) ? send(res, 200, { ok: true }) : send(res, 404, { error: 'That prompt has already been answered.' });
           if (url.pathname === '/api/runs/stop-all') return send(res, 200, { stopped: runner.stopAll() });
+          if (url.pathname === '/api/runs/continue') {
+            // The folder and whether it has ended come from what crewroom saw, never from the page.
+            const id = String(body.session ?? '');
+            const s = state.sessions.get(id);
+            if (!s || s.runtime !== 'claude-code') return send(res, 400, { error: 'Only Claude Code sessions crewroom has seen can be continued here.' });
+            const run = runner.continueSession({ session: id, folder: s.project, ended: !!s.endedTs, prompt: body.prompt, mode: body.mode, model: body.model });
+            return send(res, 202, runner.list().find((r) => r.id === run.id));
+          }
           if (runPath[3] === 'stop') return runner.stop(runPath[2]) ? send(res, 200, { ok: true }) : send(res, 409, { error: 'That agent is not running.' });
-          if (runPath[3] === 'followup') return send(res, 202, runner.list().find((r) => r.id === runner.followup(runPath[2], body.prompt).id));
+          if (runPath[3] === 'followup') {
+            const run = runner.followup(runPath[2], body.prompt); // once: not inside the find callback below
+            return send(res, 202, runner.list().find((r) => r.id === run.id));
+          }
           const run = runner.start({ folder: body.folder, prompt: body.prompt, mode: body.mode, model: body.model });
           return send(res, 202, runner.list().find((r) => r.id === run.id));
         } catch (err) {

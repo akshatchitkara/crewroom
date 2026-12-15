@@ -252,8 +252,10 @@ function renderInbox() {
       s.needs.text ? el('div', {}, s.needs.text) : null,
       cacheLine(s) ? el('div', { class: cacheLine(s).cold || cacheLine(s).soon ? 'warn' : 'muted' }, cacheLine(s).text) : null,
       el('div', { class: 'muted' }, s.project ?? ''),
+      s.needs.type === 'permission' ? el('div', { class: 'muted' }, 'Answer this in the window where it is running.') : null,
       el('div', { class: 'actions' },
         el('button', { type: 'button', 'data-command': resume, onclick: (e) => copy(resume, e.currentTarget) }, 'Copy resume command'),
+        continueButton(s),
         s.project ? el('a', { href: `vscode://file${encodeURI(s.project.startsWith('/') ? s.project : '/' + s.project)}` }, 'Open folder in VS Code') : null,
         el('button', { type: 'button', onclick: () => select(s.id, 'lead') }, 'Show timeline'),
       ),
@@ -541,11 +543,23 @@ async function loadTimeline() {
 }
 
 // The run's header in the Timeline: status, spend, limits, Stop, and the follow-up box once its turn is over.
+// Part B: continue a Claude Code session started elsewhere. In place only once it has ended; otherwise a copy.
+function continueButton(s) {
+  if (!runs().enabled || s.runtime !== 'claude-code' || runFor(s.id) || !s.project) return null;
+  const ended = s.status === 'ended';
+  return el('button', { type: 'button', onclick: () => openStart(s) }, ended ? 'Continue in crewroom' : 'Continue as a copy');
+}
+
 function renderRunPanel(sessionId) {
   const r = runFor(sessionId);
-  if (!r) return $('tl-run').replaceChildren();
+  if (!r) {
+    const s = data.sessions.find((x) => x.id === sessionId);
+    const b = s && continueButton(s);
+    return $('tl-run').replaceChildren(...(b ? [el('div', { class: 'actions' }, b,
+      el('span', { class: 'muted small' }, s.status === 'ended' ? 'Resumes this session here.' : 'It may still be open elsewhere, so crewroom works on a copy and never writes to the original.'))] : []));
+  }
   const lim = runs().limits;
-  const parts = [el('div', {}, el('span', { class: `pill ${isRunning(r) ? 'working' : 'idle'}` }, runStatusText[r.status] ?? r.status), ' Started from crewroom',
+  const parts = [el('div', {}, el('span', { class: `pill ${isRunning(r) ? 'working' : 'idle'}` }, runStatusText[r.status] ?? r.status), r.continued ? (r.continued.copy ? ' Copy continued in crewroom' : ' Continued in crewroom') : ' Started from crewroom',
     el('span', { class: 'muted' }, `${r.costUsd != null ? ` · ≈${fmtUsd(r.costUsd)} so far` : ''}${lim ? ` · limits per turn: $${lim.maxBudgetUsd}, ${lim.maxTurns} steps` : ''}`))];
   if (r.denied) parts.push(el('div', { class: 'muted' }, `${r.denied} permission request(s) denied.`));
   if (r.error) parts.push(el('div', { class: 'bad' }, r.error));
@@ -649,29 +663,38 @@ pollImport();
 setInterval(refresh, 10_000); // keeps "x ago" and working/idle fresh
 
 // ---------- phase 5: start form, stop all, actions ----------
-$('start-open').addEventListener('click', async () => {
+let continueTarget = null;
+$('start-open').addEventListener('click', () => openStart(null));
+async function openStart(target) {
+  continueTarget = target;
   $('start-error').textContent = '';
+  $('start-h').textContent = target ? `${target.status === 'ended' ? 'Continue' : 'Continue as a copy'}: ${label(target)}` : 'Start a Claude Code agent';
+  $('start-go').textContent = target ? 'Continue' : 'Start';
+  $('start-folder').closest('label').hidden = !!target;
+  $('start-folder').closest('label').nextElementSibling.hidden = !!target;
+  $('start-folder').required = !target;
   const r = await (await fetch('/api/runs')).json();
   const folders = r.folders ?? [];
   $('start-folder').replaceChildren(...folders.map((f) => el('option', { value: f }, `${short(f)}  (${f})`)));
   $('start-limits').textContent = r.limits ? `Limits: $${r.limits.maxBudgetUsd} and ${r.limits.maxTurns} steps per turn, ${r.limits.maxConcurrent} agents at once, $${r.limits.dailyUsd} a day. Estimates at API prices; on a subscription this is not your bill. Agents use your own login.` : '';
   $('start-mode-note').textContent = 'crewroom never uses bypass or auto mode. If your settings default to one of them, Manual is used instead.';
-  if (!folders.length) $('start-error').textContent = 'No project folders yet: use Claude Code in a folder first.';
+  if (!folders.length && !target) $('start-error').textContent = 'No project folders yet: use Claude Code in a folder first.';
   $('start-dlg').showModal();
   $('start-prompt').focus();
-});
+}
 $('start-cancel').addEventListener('click', () => $('start-dlg').close());
 $('start-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const prompt = $('start-prompt').value;
   if (!prompt.trim()) return ($('start-error').textContent = 'Write a prompt.');
   $('start-go').disabled = true;
-  const res = await runApi('/api/runs', { folder: $('start-folder').value, prompt, mode: document.querySelector('input[name=start-mode]:checked').value, model: $('start-model').value });
+  const choice = { prompt, mode: document.querySelector('input[name=start-mode]:checked').value, model: $('start-model').value };
+  const res = continueTarget ? await runApi('/api/runs/continue', { session: continueTarget.id, ...choice }) : await runApi('/api/runs', { folder: $('start-folder').value, ...choice });
   $('start-go').disabled = false;
   if (!res.ok) return ($('start-error').textContent = res.error);
   $('start-prompt').value = '';
   $('start-dlg').close();
-  $('announce').textContent = `Started an agent in ${short(res.data.folder)}.`;
+  $('announce').textContent = continueTarget ? `Continuing in ${short(res.data.folder)}.` : `Started an agent in ${short(res.data.folder)}.`;
   await refresh();
   select(res.data.session, 'lead');
 });

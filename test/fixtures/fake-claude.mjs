@@ -5,6 +5,7 @@
 //   LONG    keep running until stopped
 //   IGNORE  like LONG, but ignore SIGINT (and SIGTERM with IGNORE-ALL)
 //   CRASH   print to stderr and exit 1
+import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -21,7 +22,8 @@ const flag = (name) => {
 let prompt = '';
 for await (const chunk of process.stdin) prompt += chunk;
 
-const session = flag('--session-id') ?? flag('--resume');
+// --fork-session: a copy under a new ID, as Claude Code does; the original is never written to.
+const session = args.includes('--fork-session') ? randomUUID() : flag('--session-id') ?? flag('--resume');
 if (process.env.FAKE_CLAUDE_LOG) appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ args, prompt, cwd: process.cwd(), pid: process.pid }) + '\n');
 
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');

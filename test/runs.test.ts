@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { claudeCode } from '../src/adapters/claude-code/index.ts';
 import { startApp } from '../src/app.ts';
 import { Store } from '../src/core/store.ts';
 import { BANNED_FLAGS, buildArgs, type Clock, decision, MODELS, modeFlag, MODES, permissionSummary, readRunsConfig, runSettings, versionAtLeast } from '../src/runs.ts';
@@ -64,7 +65,7 @@ function manualClock() {
   return { clock, advance };
 }
 
-async function setup(opts: { config?: object; clock?: Clock } = {}) {
+async function setup(opts: { config?: object; clock?: Clock; watch?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'crewroom-runs-'));
   const home = join(root, 'home');
   const project = join(root, 'project');
@@ -81,7 +82,7 @@ async function setup(opts: { config?: object; clock?: Clock } = {}) {
   pre.insert({ v: 1, id: 'p1', ts: new Date().toISOString(), runtime: 'claude-code', source: 'transcript', kind: 'prompt', session: { id: 'old', project }, text: 'hi' });
   pre.close();
   writeFileSync(join(home, 'config.json'), JSON.stringify({ runs: { enabled: true, claudePath: FAKE, ...opts.config } }));
-  const app = await startApp({ port: 0, home, backfillHours: 24, adapters: [], runsClock: opts.clock });
+  const app = await startApp({ port: 0, home, backfillHours: 24, adapters: opts.watch ? [claudeCode] : [], runsClock: opts.clock });
   await app.ready;
   const key = readFileSync(join(home, 'launch-key'), 'utf8').trim();
   const post = (path: string, body: object, headers: Record<string, string> = { 'x-crewroom-ui': '1', 'x-crewroom-key': key }) =>
@@ -102,7 +103,9 @@ async function setup(opts: { config?: object; clock?: Clock } = {}) {
   };
   const runs = async () => (await (await fetch(`${app.url}/api/runs`)).json()) as any;
   const actions = async () => (await (await fetch(`${app.url}/api/actions`)).json()) as any[];
-  return { app, home, project, other, root, key, post, calls, until, runs, actions };
+  const token = readFileSync(join(home, 'token'), 'utf8').trim();
+  const hook = (payload: object) => fetch(`${app.url}/api/hook`, { method: 'POST', headers: { 'x-crewroom-token': token, 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+  return { app, home, project, other, root, key, post, calls, until, runs, actions, hook };
 }
 
 test('start: refused without the launch key, header or own Origin; refused for unknown folders and bad input', async () => {
@@ -254,4 +257,51 @@ test('off: no runs when the feature is off or CREWROOM_NO_RUNS is set', async ()
   assert.equal((await u.runs()).enabled, false);
   delete process.env.CREWROOM_NO_RUNS;
   await u.app.close();
+});
+
+test('part B: continue a session started elsewhere: in place once it ended, otherwise as a copy', async () => {
+  const t = await setup({ watch: true });
+  const open = '11111111-2222-4333-8444-555555555555';
+  const ended = '66666666-7777-4888-9999-aaaaaaaaaaaa';
+  for (const id of [open, ended]) assert.equal((await t.hook({ session_id: id, hook_event_name: 'UserPromptSubmit', cwd: t.project, prompt: 'work', prompt_id: `p-${id}` })).status, 204);
+  assert.equal((await t.hook({ session_id: ended, hook_event_name: 'SessionEnd', cwd: t.project, reason: 'exit' })).status, 204);
+  const go = (session: string) => t.post('/api/runs/continue', { session, prompt: 'carry on', mode: 'settings', model: 'default' });
+
+  // Ended: resumed in place, same session ID, no fork.
+  const a = await go(ended);
+  assert.equal(a.status, 202);
+  await t.until(async () => (await t.runs()).list.length === 1 && (await t.runs()).list[0].status === 'done');
+  const inPlace = t.calls().filter((c) => c.args)[0].args;
+  assert.equal(inPlace[inPlace.indexOf('--resume') + 1], ended);
+  assert.ok(!inPlace.includes('--fork-session'));
+  assert.equal((await t.runs()).list[0].session, ended);
+
+  // Still open: a copy with --fork-session, under the new ID the CLI reports.
+  const b = await go(open);
+  assert.equal(b.status, 202);
+  await t.until(async () => (await t.runs()).list.length === 2 && (await t.runs()).list.every((r: any) => r.status === 'done'));
+  const copyArgs = t.calls().filter((c) => c.args)[1].args;
+  assert.equal(copyArgs[copyArgs.indexOf('--resume') + 1], open);
+  assert.ok(copyArgs.includes('--fork-session'));
+  const copy = (await t.runs()).list.find((r: any) => r.continued?.from === open);
+  assert.equal(copy.continued.copy, true);
+  assert.notEqual(copy.session, open);
+  assert.match(copy.session, /^[0-9a-f-]{36}$/);
+
+  // A follow-up on the copy resumes the copy, never the original.
+  const fu = await t.post(`/api/runs/${copy.id}/followup`, { prompt: 'more' });
+  assert.equal(fu.status, 202);
+  await t.until(() => t.calls().filter((c) => c.args).length === 3);
+  const follow = t.calls().filter((c) => c.args)[2].args;
+  assert.equal(follow[follow.indexOf('--resume') + 1], copy.session);
+  assert.ok(!follow.includes('--fork-session'));
+  await t.until(async () => (await t.runs()).list.every((r: any) => r.status !== 'running'));
+
+  // A crewroom run is continued with its own follow-up box; unknown sessions are refused.
+  assert.equal((await go(ended)).status, 409);
+  assert.equal((await go('99999999-9999-4999-8999-999999999999')).status, 400);
+  const kinds = (await t.actions()).map((x) => x.action);
+  assert.equal(kinds.filter((k) => k === 'run.continue').length, 2);
+  assert.ok((await t.actions()).some((x) => x.action === 'run.continue' && /copy of/.test(x.result)));
+  await t.app.close();
 });

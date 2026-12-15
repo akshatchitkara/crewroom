@@ -11,6 +11,8 @@ Part A (sections 1 to 10) is built. Deviations, found while building against Cla
 - The Office text list gets the Stop button; the drawing does not.
 - The README section from section 13 was written with Part A.
 
+Part B section 11 (continue a session started elsewhere) is built. The copy's new session ID is read from the run's first output line that names one. Building it also found two bugs, fixed in the same change: a follow-up could be started twice when more than one run was listed, and a `hidden` folder field stayed visible in the dialog.
+
 ## Goal
 
 From the crewroom page you can start a Claude Code session in a project folder, send it a follow-up, answer its permission prompts, and stop it. crewroom does this by running **your own `claude` command**, with your own settings and login. It never widens what an agent may do, and every action it takes is written to an audit log. A started agent is an ordinary session, so the Board, Timeline, Inbox, Cost and Office show it exactly as they show any other.

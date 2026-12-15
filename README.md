@@ -130,6 +130,12 @@ What it never does:
 - It never adds allow rules or offers "always allow". Permission prompts from its agents appear in the Inbox with **Allow once** and **Deny**, and no answer in 10 minutes means no.
 - It never resumes a session that may still be open elsewhere: follow-ups are offered only after the agent's turn has ended.
 
+**Continuing a session you started elsewhere.** A Claude Code session from your terminal or VS Code can be continued from crewroom, from its Inbox item or its Timeline:
+- If crewroom saw the session end, **Continue in crewroom** resumes it in place.
+- If it may still be open, **Continue as a copy** works on a copy (`--fork-session`), so the original is never written to. Two processes on one session can lose messages.
+
+crewroom can't answer a prompt that is waiting in your terminal or VS Code. Those belong to that window.
+
 Limits (change them with `runs limits`): 2 agents at once, $5 and 100 steps per turn, $20 a day. These are estimates at API prices. **Stop** sends Ctrl-C, then stops the process after 10 s and kills it after 20 s. **Stop all** is in the header. Closing crewroom stops its agents too.
 
 Every action (start, follow-up, stop, allow, deny, timeout, turning it on or off, and the other CLI writes) is kept in an audit log for a year. The log keeps a prompt's length and a keyed hash, never its text. You can see it under **Actions** in the header or with `npx crewroom audit`. Needs Claude Code 2.1.302 or newer.

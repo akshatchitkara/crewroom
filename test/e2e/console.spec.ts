@@ -358,3 +358,27 @@ test('phase 5: the start form has no accessibility violations', async ({ page })
   expect(axe.violations).toEqual([]);
   await page.keyboard.press('Escape');
 });
+
+test('phase 5 part B: a session waiting elsewhere is continued as a copy, never in place', async ({ page, request }) => {
+  const demo = join(tmpdir(), 'crewroom-e2e', 'work', 'demo');
+  const id = 'abcdabcd-1111-4222-8333-444455556666';
+  await hook(request, { session_id: id, hook_event_name: 'UserPromptSubmit', cwd: demo, prompt: 'publish the site', prompt_id: 'pb1' });
+  await hook(request, { session_id: id, hook_event_name: 'PermissionRequest', cwd: demo, tool_name: 'Bash', tool_input: { command: 'npm run publish', description: 'Publish site' } });
+  await page.goto(`/#key=${launchKey()}`);
+  await page.getByRole('tab', { name: /Inbox/ }).click();
+  const item = page.locator('#inbox-list .inbox-item', { hasText: 'Publish site' });
+  await expect(item).toContainText('Answer this in the window where it is running.');
+  await item.getByRole('button', { name: 'Continue as a copy' }).click();
+  const dlg = page.getByRole('dialog', { name: /Continue as a copy/ });
+  await expect(dlg).toBeVisible(); // first wait for it to open: a closed dialog would pass toBeHidden below
+  await expect(page.locator('#start-folder')).toBeHidden();
+  await dlg.getByRole('textbox', { name: 'Prompt' }).fill('Carry on from here');
+  await dlg.getByRole('button', { name: 'Continue' }).click();
+  await expect(dlg).toBeHidden();
+  await expect(page.locator('#tl-run')).toContainText('Copy continued in crewroom');
+  const runs = await (await request.get('/api/runs')).json();
+  const copy = runs.list.find((r: any) => r.continued?.from === id);
+  expect(copy.continued.copy).toBe(true);
+  await expect.poll(async () => (await (await request.get('/api/runs')).json()).list.find((r: any) => r.id === copy.id).session).not.toBe(id);
+  await hook(request, { session_id: id, hook_event_name: 'UserPromptSubmit', cwd: demo, prompt: 'ok', prompt_id: 'pb2' }); // clears the waiting item for later tests
+});

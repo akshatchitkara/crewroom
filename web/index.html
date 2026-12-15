@@ -8,6 +8,7 @@
 <style>
   :root { color-scheme: dark; --bg: #14161b; --panel: #1d2027; --line: #2c313b; --text: #e6e8ec; --muted: #a3acba; --warn: #ffb020; --ok: #3ccf8e; --bad: #ff6b6b; --work: #5fb0ff; }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; } /* rules like `dialog label { display: block }` must not undo it */
   body { margin: 0; font: 14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; background: var(--bg); color: var(--text); }
   header { display: flex; gap: 12px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   header h1 { font-size: 16px; margin: 0 8px 0 0; }

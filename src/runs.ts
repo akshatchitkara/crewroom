@@ -118,6 +118,8 @@ export function runSettings(port: number, runId: string): string {
 export interface ArgsInput {
   sessionId: string;
   resume: boolean;
+  /** With resume: continue as a copy under a new session ID, so the original is never written to. */
+  fork?: boolean;
   mode?: string;
   model: ModelChoice;
   budgetUsd: number;
@@ -127,7 +129,7 @@ export interface ArgsInput {
 
 /** The argument list for one run. The prompt is never here: it goes on stdin. */
 export function buildArgs(i: ArgsInput): string[] {
-  const args = ['-p', ...(i.resume ? ['--resume', i.sessionId] : ['--session-id', i.sessionId]), '--output-format', 'stream-json', '--verbose', '--max-budget-usd', String(i.budgetUsd), '--max-turns', String(i.maxTurns), '--settings', i.settings];
+  const args = ['-p', ...(i.resume ? ['--resume', i.sessionId, ...(i.fork ? ['--fork-session'] : [])] : ['--session-id', i.sessionId]), '--output-format', 'stream-json', '--verbose', '--max-budget-usd', String(i.budgetUsd), '--max-turns', String(i.maxTurns), '--settings', i.settings];
   if (i.mode) args.push('--permission-mode', i.mode);
   if (i.model !== 'default') args.push('--model', i.model);
   assertSafeArgs(args);
@@ -193,6 +195,8 @@ export interface Run {
   started: string;
   ended?: string;
   status: 'running' | 'stopping' | 'done' | 'failed' | 'stopped';
+  /** Part B: a session started elsewhere, continued here in place (ended) or as a copy. */
+  continued?: { from: string; copy: boolean };
   costUsd?: number;
   turns?: number;
   denied?: number;
@@ -337,13 +341,36 @@ export class Runner {
     return run;
   }
 
+  /**
+   * Part B: continue a session started elsewhere. In place only when it has ended (its SessionEnd was seen);
+   * otherwise as a copy (--fork-session), because two processes on one session lose messages.
+   */
+  continueSession(input: { session: string; folder: string | undefined; ended: boolean; prompt: unknown; mode: unknown; model: unknown }): Run {
+    const status = this.status();
+    if (!status.enabled) throw new Refused(status.reason ?? 'Starting agents is off.', 403);
+    if (!/^[0-9a-f-]{36}$/i.test(input.session)) throw new Refused('Only Claude Code sessions can be continued here.');
+    const existing = [...this.runs.values()].find((r) => r.session === input.session);
+    if (existing) throw new Refused('This session was started from crewroom: use its follow-up box in the Timeline.', 409);
+    const folder = this.checkFolder(input.folder);
+    const prompt = this.checkPrompt(input.prompt);
+    if (!MODES.includes(input.mode as ModeChoice)) throw new Refused('Unknown permission mode.');
+    if (!MODELS.includes(input.model as ModelChoice)) throw new Refused('Unknown model.');
+    this.checkLimits();
+    const copy = !input.ended;
+    const run: Run = { id: randomUUID(), session: input.session, folder, mode: input.mode as ModeChoice, model: input.model as ModelChoice, started: new Date(this.clock.now()).toISOString(), status: 'running', token: randomBytes(24).toString('hex'), stderr: [], continued: { from: input.session, copy } };
+    this.runs.set(run.id, run);
+    this.spawnTurn(run, prompt, true, 'run.continue', copy);
+    return run;
+  }
+
   /** A follow-up is a new `--resume` run, offered only once the last turn's process has exited. */
   followup(runId: string, promptIn: unknown): Run {
     const run = this.runs.get(runId);
     if (!run) throw new Refused('No such run.', 404);
     const status = this.status();
     if (!status.enabled) throw new Refused(status.reason ?? 'Starting agents is off.', 403);
-    if (run.child && run.child.exitCode === null && run.child.signalCode === null) throw new Refused('This agent is still working. Wait for it to finish its turn.', 409);
+    // The run's own finished mark (set on 'close'), not exitCode, which may not be set yet at that point.
+    if (run.child && !(run.child as ChildProcess & { finished?: boolean }).finished) throw new Refused('This agent is still working. Wait for it to finish its turn.', 409);
     const prompt = this.checkPrompt(promptIn);
     this.checkFolder(run.folder);
     this.checkLimits();
@@ -352,10 +379,10 @@ export class Runner {
     return run;
   }
 
-  private spawnTurn(run: Run, prompt: string, resume: boolean, action: string) {
+  private spawnTurn(run: Run, prompt: string, resume: boolean, action: string, fork = false) {
     const c = this.config();
     const mode = modeFlag(run.mode, this.d.userDefaultMode(run.folder));
-    const args = buildArgs({ sessionId: run.session, resume, mode, model: run.model, budgetUsd: c.maxBudgetUsd, maxTurns: c.maxTurns, settings: runSettings(this.d.port(), run.id) });
+    const args = buildArgs({ sessionId: run.session, resume, fork, mode, model: run.model, budgetUsd: c.maxBudgetUsd, maxTurns: c.maxTurns, settings: runSettings(this.d.port(), run.id) });
     const [cmd, argv] = command(this.claudePath(), args);
     const child = spawn(cmd, argv, {
       cwd: run.folder,
@@ -365,7 +392,7 @@ export class Runner {
       windowsHide: true,
     });
     run.child = child;
-    this.d.audit({ action, run: run.id, session: run.session, folder: run.folder, mode: mode ?? 'your settings', model: run.model, result: 'started', promptLen: prompt.length, promptHash: this.d.hashPrompt(prompt) });
+    this.d.audit({ action, run: run.id, session: run.session, folder: run.folder, mode: mode ?? 'your settings', model: run.model, result: fork ? `started as a copy of ${run.session}` : 'started', promptLen: prompt.length, promptHash: this.d.hashPrompt(prompt) });
     child.stdin?.on('error', () => {});
     child.stdin?.end(prompt);
     let buf = '';
@@ -376,9 +403,16 @@ export class Runner {
       while ((nl = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, nl);
         buf = buf.slice(nl + 1);
-        if (!line.startsWith('{"type":"result"') && !line.includes('"type":"result"')) continue;
+        const isResult = line.includes('"type":"result"');
+        // A copy gets a new session ID: take it from the first line that names one.
+        if (!isResult && !(fork && line.includes('"session_id"'))) continue;
         try {
           const r = JSON.parse(line);
+          if (fork && typeof r.session_id === 'string' && /^[0-9a-f-]{36}$/i.test(r.session_id) && r.session_id !== run.continued?.from) {
+            run.session = r.session_id;
+            fork = false;
+            this.d.changed();
+          }
           if (r.type !== 'result') continue;
           if (typeof r.total_cost_usd === 'number') run.costUsd = (run.costUsd ?? 0) + r.total_cost_usd;
           if (typeof r.num_turns === 'number') run.turns = (run.turns ?? 0) + r.num_turns;
@@ -508,7 +542,7 @@ export class Runner {
 
   /** What the page may see: no tokens, no prompts, no process handles. */
   list() {
-    return [...this.runs.values()].map((r) => ({ id: r.id, session: r.session, folder: r.folder, mode: r.mode, model: r.model, started: r.started, ended: r.ended, status: r.status, costUsd: r.costUsd, turns: r.turns, denied: r.denied, error: r.error, canFollowUp: r.status !== 'running' && r.status !== 'stopping' }));
+    return [...this.runs.values()].map((r) => ({ id: r.id, session: r.session, continued: r.continued, folder: r.folder, mode: r.mode, model: r.model, started: r.started, ended: r.ended, status: r.status, costUsd: r.costUsd, turns: r.turns, denied: r.denied, error: r.error, canFollowUp: r.status !== 'running' && r.status !== 'stopping' }));
   }
   pendingList() {
     return [...this.pending.values()].map(({ answer: _a, ...p }) => p);
