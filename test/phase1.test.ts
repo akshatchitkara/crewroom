@@ -11,7 +11,8 @@ import type { CrewEvent } from '../src/core/event.ts';
 import { estimateUsd } from '../src/core/prices.ts';
 import { State } from '../src/core/state.ts';
 import { Store } from '../src/core/store.ts';
-import { HOOK_EVENTS, hasCrewroom, hookCommand, withCrewroom, withoutCrewroom } from '../src/hooks-install.ts';
+import { HOOK_EVENTS, hasCrewroom, hookCommand, PLUGIN_ID, pluginEnabled, pluginHooksJson, withCrewroom, withoutCrewroom } from '../src/hooks-install.ts';
+import { readFileSync } from 'node:fs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'crewroom-test-'));
 const ev = (o: Partial<CrewEvent> & { id: string; kind: CrewEvent['kind'] }): CrewEvent => ({ v: 1, ts: '2026-12-15T04:00:00.000Z', runtime: 'claude-code', source: 'transcript', session: { id: 's1', project: '/work/app' }, agent: null, ...o });
@@ -128,4 +129,15 @@ test('state: a finished agent ends, then resumes on new activity; ended session 
 test('test runs are recognised by command, documents are not', () => {
   for (const c of ['npm test', 'npx vitest run', 'npm run e2e', 'npm run verify', 'pytest -q', 'cat /tmp/e2e-result.txt']) assert.ok(looksLikeTestRun(c), c);
   for (const c of ['cat docs/MASTER.md', 'git status', 'ls -la']) assert.ok(!looksLikeTestRun(c), c);
+});
+
+test('plugin: hooks.json matches the installer, and the plugin is detected when enabled', () => {
+  const file = JSON.parse(readFileSync(new URL('../plugins/crewroom-hooks/hooks/hooks.json', import.meta.url), 'utf8'));
+  assert.deepEqual(file, pluginHooksJson(), 'plugins/crewroom-hooks/hooks/hooks.json is stale: regenerate it from pluginHooksJson()');
+  assert.deepEqual(Object.keys(file.hooks), [...HOOK_EVENTS]);
+  const market = JSON.parse(readFileSync(new URL('../.claude-plugin/marketplace.json', import.meta.url), 'utf8'));
+  assert.equal(`${market.plugins[0].name}@${market.name}`, PLUGIN_ID);
+  assert.equal(pluginEnabled({ enabledPlugins: { [PLUGIN_ID]: true } }), true);
+  assert.equal(pluginEnabled({ enabledPlugins: { [PLUGIN_ID]: false } }), false);
+  assert.equal(pluginEnabled({}), false);
 });

@@ -118,8 +118,9 @@ function renderInbox() {
   document.title = items.length ? `(${items.length}) crewroom` : 'crewroom';
   $('hooks-notice').replaceChildren(
     data.hooks.installed ? '' : el('div', { class: 'notice' },
-      el('div', {}, 'Permission prompts only show here once crewroom\'s hooks are installed. Questions Claude asks still appear without them.'),
-      el('div', {}, 'Run in a terminal: ', el('code', {}, 'npx crewroom hooks install'))),
+      el('div', {}, 'Permission prompts only show here once crewroom\'s hooks are installed. Questions Claude asks still appear without them. Add them one of two ways:'),
+      el('div', {}, 'In Claude Code (recommended): ', el('code', {}, '/plugin marketplace add akshatchitkara/crewroom'), ' then ', el('code', {}, '/plugin install crewroom-hooks@crewroom')),
+      el('div', {}, 'Or in a terminal: ', el('code', {}, 'npx crewroom hooks install'))),
   );
   if (!items.length) {
     $('inbox-list').replaceChildren(el('p', { class: 'muted' }, 'Nothing needs you right now.'));

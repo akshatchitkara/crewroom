@@ -41,6 +41,20 @@ export function withCrewroom(settings: Json, command: string): Json {
   return out;
 }
 
+/** The Claude Code plugin in this repository (plugins/crewroom-hooks) as Claude Code names it. */
+export const PLUGIN_ID = 'crewroom-hooks@crewroom';
+export const DEFAULT_PORT = 4870;
+
+/** hooks/hooks.json of the plugin: the same command on the same events, on the default port. */
+export function pluginHooksJson(): Json {
+  const command = hookCommand(DEFAULT_PORT, '$HOME/.crewroom/hook-header');
+  return { hooks: Object.fromEntries(HOOK_EVENTS.map((e) => [e, [{ hooks: [{ type: 'command', command, timeout: 2 }] }]])) };
+}
+
+export function pluginEnabled(settings: Json): boolean {
+  return settings?.enabledPlugins?.[PLUGIN_ID] === true;
+}
+
 export function hasCrewroom(settings: Json): boolean {
   return JSON.stringify(withoutCrewroom(settings)) !== JSON.stringify(settings);
 }

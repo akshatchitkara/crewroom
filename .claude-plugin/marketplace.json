@@ -1,0 +1,12 @@
+{
+  "name": "crewroom",
+  "description": "crewroom: a local console for watching Claude Code and its sub-agents.",
+  "owner": { "name": "akshat" },
+  "plugins": [
+    {
+      "name": "crewroom-hooks",
+      "source": "./plugins/crewroom-hooks",
+      "description": "Sends permission prompts, questions, sub-agent start and stop, and session end to a crewroom console on 127.0.0.1:4870."
+    }
+  ]
+}

@@ -137,6 +137,16 @@ test('office: falls back to drawn sprites when the sheets cannot load', async ({
   expect(errors).toEqual([]);
 });
 
+test('the same hook sent twice (plugin and settings both installed) counts once', async ({ page, request }) => {
+  const payload = { session_id: 's-blog', hook_event_name: 'Notification', notification_type: 'permission_prompt', cwd: '/work/blog', message: 'Allow the twin test?' };
+  await hook(request, payload);
+  await hook(request, payload);
+  await page.goto('/');
+  await page.getByRole('row', { name: /Blog post draft/ }).click();
+  await expect(page.locator('#timeline').getByText('Needs you: Allow the twin test?')).toHaveCount(1);
+  await hook(request, { session_id: 's-blog', hook_event_name: 'UserPromptSubmit', prompt: 'ok', prompt_id: 'bp4' });
+});
+
 for (const tab of ['Board', 'Inbox', 'Cost', 'Office']) {
   test(`no accessibility violations: ${tab}`, async ({ page }) => {
     await page.goto('/');

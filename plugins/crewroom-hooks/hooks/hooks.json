@@ -1,0 +1,70 @@
+{
+  "hooks": {
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "curl -s -m 0.3 -o /dev/null -H @\"$HOME/.crewroom/hook-header\" -H 'content-type: application/json' --data-binary @- http://127.0.0.1:4870/api/hook || true # crewroom",
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "curl -s -m 0.3 -o /dev/null -H @\"$HOME/.crewroom/hook-header\" -H 'content-type: application/json' --data-binary @- http://127.0.0.1:4870/api/hook || true # crewroom",
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "curl -s -m 0.3 -o /dev/null -H @\"$HOME/.crewroom/hook-header\" -H 'content-type: application/json' --data-binary @- http://127.0.0.1:4870/api/hook || true # crewroom",
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "curl -s -m 0.3 -o /dev/null -H @\"$HOME/.crewroom/hook-header\" -H 'content-type: application/json' --data-binary @- http://127.0.0.1:4870/api/hook || true # crewroom",
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "curl -s -m 0.3 -o /dev/null -H @\"$HOME/.crewroom/hook-header\" -H 'content-type: application/json' --data-binary @- http://127.0.0.1:4870/api/hook || true # crewroom",
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "curl -s -m 0.3 -o /dev/null -H @\"$HOME/.crewroom/hook-header\" -H 'content-type: application/json' --data-binary @- http://127.0.0.1:4870/api/hook || true # crewroom",
+            "timeout": 2
+          }
+        ]
+      }
+    ]
+  }
+}

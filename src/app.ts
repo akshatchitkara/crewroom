@@ -1,5 +1,5 @@
 // The local server: stores events, serves the UI and API, accepts hook posts.
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -10,7 +10,7 @@ import type { Adapter, Running } from './core/adapter.ts';
 import { costReport } from './core/cost.ts';
 import type { CrewEvent } from './core/event.ts';
 import { RETENTION_DAYS, Store } from './core/store.ts';
-import { MARKER } from './hooks-install.ts';
+import { MARKER, pluginEnabled } from './hooks-install.ts';
 import { State } from './core/state.ts';
 
 export interface AppOptions {
@@ -74,20 +74,35 @@ export async function startApp(opts: AppOptions) {
   }, 500);
   const pruner = setInterval(() => store.prune(RETENTION_DAYS), 6 * 3_600_000);
 
-  // Are crewroom's hooks in the user's or this folder's Claude Code settings? Checked at most every 10 s.
-  let hooksCache = { at: 0, installed: false };
+  // Are crewroom's hooks in Claude Code's settings, or is the crewroom-hooks plugin enabled? Checked at most every 10 s.
+  let hooksCache = { at: 0, value: { installed: false, settings: false, plugin: false } };
   const hooksInstalled = () => {
-    if (Date.now() - hooksCache.at < 10_000) return hooksCache.installed;
-    const files = [join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'settings.json'), resolve('.claude', 'settings.local.json')];
-    const installed = files.some((f) => {
+    if (Date.now() - hooksCache.at < 10_000) return hooksCache.value;
+    const files = [join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'settings.json'), resolve('.claude', 'settings.json'), resolve('.claude', 'settings.local.json')];
+    let settings = false;
+    let plugin = false;
+    for (const f of files) {
       try {
-        return readFileSync(f, 'utf8').includes(MARKER);
+        const text = readFileSync(f, 'utf8');
+        settings ||= text.includes(MARKER);
+        plugin ||= pluginEnabled(JSON.parse(text));
       } catch {
-        return false;
+        // missing or not JSON: not installed there
       }
-    });
-    hooksCache = { at: Date.now(), installed };
-    return installed;
+    }
+    hooksCache = { at: Date.now(), value: { installed: settings || plugin, settings, plugin } };
+    return hooksCache.value;
+  };
+
+  // The plugin and the settings hooks can both be present: the same hook body twice within 5 s counts once.
+  const recentHooks = new Map<string, number>();
+  const seenRecently = (body: string) => {
+    const now = Date.now();
+    const key = createHash('sha1').update(body).digest('hex');
+    const seen = (recentHooks.get(key) ?? 0) > now - 5_000;
+    recentHooks.set(key, now);
+    if (recentHooks.size > 500) for (const [k, t] of recentHooks) if (t < now - 5_000) recentHooks.delete(k);
+    return seen;
   };
 
   const send = (res: ServerResponse, code: number, body: unknown, type = 'application/json') => {
@@ -150,7 +165,7 @@ export async function startApp(opts: AppOptions) {
         } catch {
           return send(res, 400, { error: 'not json' });
         }
-        for (const a of opts.adapters) for (const e of a.fromHook?.(payload) ?? []) emit(e);
+        if (!seenRecently(body)) for (const a of opts.adapters) for (const e of a.fromHook?.(payload) ?? []) emit(e);
         return send(res, 204, '');
       }
 
@@ -177,7 +192,7 @@ export async function startApp(opts: AppOptions) {
 
       switch (url.pathname) {
         case '/api/state':
-          return send(res, 200, { sessions: state.snapshot(), hooks: { installed: hooksInstalled() }, adapters: opts.adapters.map((a) => ({ runtime: a.runtime, capabilities: a.capabilities })), retentionDays: RETENTION_DAYS });
+          return send(res, 200, { sessions: state.snapshot(), hooks: hooksInstalled(), adapters: opts.adapters.map((a) => ({ runtime: a.runtime, capabilities: a.capabilities })), retentionDays: RETENTION_DAYS });
         case '/api/timeline': {
           const session = url.searchParams.get('session');
           if (!session) return send(res, 400, { error: 'session required' });

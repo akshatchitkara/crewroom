@@ -1,0 +1,11 @@
+{
+  "name": "crewroom-hooks",
+  "displayName": "crewroom hooks",
+  "version": "0.1.0",
+  "description": "Sends permission prompts, questions, sub-agent start and stop, and session end to a crewroom console running on 127.0.0.1:4870. One silent curl call per event, capped at 0.3 s; tool calls are not hooked.",
+  "author": { "name": "akshat" },
+  "homepage": "https://github.com/akshatchitkara/crewroom",
+  "repository": "https://github.com/akshatchitkara/crewroom",
+  "license": "MIT",
+  "keywords": ["crewroom", "monitoring", "hooks", "sub-agents"]
+}

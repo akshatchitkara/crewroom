@@ -12,7 +12,7 @@ import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { claudeCode } from './adapters/claude-code/index.ts';
 import { startApp } from './app.ts';
-import { hasCrewroom, HOOK_EVENTS, hookCommand, withCrewroom, withoutCrewroom } from './hooks-install.ts';
+import { hasCrewroom, HOOK_EVENTS, hookCommand, PLUGIN_ID, pluginEnabled, withCrewroom, withoutCrewroom } from './hooks-install.ts';
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -77,6 +77,20 @@ async function hooks(action: string | undefined) {
     } catch {
       console.error(`${path} is not valid JSON. Nothing was changed.`);
       process.exit(1);
+    }
+  }
+  if (action === 'install') {
+    const files = [settingsPath('user'), resolve('.claude', 'settings.json'), resolve('.claude', 'settings.local.json')];
+    const viaPlugin = files.some((f) => {
+      try {
+        return pluginEnabled(JSON.parse(readFileSync(f, 'utf8')));
+      } catch {
+        return false;
+      }
+    });
+    if (viaPlugin) {
+      console.log(`The ${PLUGIN_ID} plugin is enabled and already sends these events. Nothing was changed.`);
+      return;
     }
   }
   const headerFile = process.env.CREWROOM_HOME ? join(HOME, 'hook-header') : '$HOME/.crewroom/hook-header';
