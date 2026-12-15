@@ -1,6 +1,6 @@
 {
   "name": "crewroom",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "A local console that shows what Claude Code and its sub-agents are doing: a live board, a needs-you inbox, API-equivalent spend and a pixel-art office.",
   "keywords": [
     "claude-code",
