@@ -166,3 +166,11 @@ Most of the money is in the prompt cache. A cold rebuild bills the whole context
 - "Claude Code version changed" is not a likely cause yet. crewroom doesn't record the version per request; such misses show as "cause unknown".
 - On real local data (7 days): 84 rebuilds, about $86 of extra spend, mostly from idle gaps; two slow hooks; no false loop or conflict flags.
 - Fixed on the way: an empty slot on the Cost tab printed the word "null".
+
+## Part B acceptance (15 Dec 2026)
+| # | Criterion | Result | Evidence |
+|---|---|---|---|
+| 10 | Hot files (a read after an edit not counted); overlap shown; right-sizing figure matches the price table; `agent model` diff, ask, backup, only the `model:` line; prompt totals match | Met | Unit tests in `test/repeats.test.ts` (Opus vs Sonnet 5.5 figures checked by hand); e2e "phase 4 part B"; manual `agent model` run in a scratch folder (path-like names and odd model values refused) |
+| 11 | Gates green; CI on 3 OSes | Local green; CI after push | `tsc`, 52 unit, 20 e2e |
+
+**Decided while building:** a prompt's requests include those of the sub-agents it started, because that is what the prompt cost.

@@ -5,6 +5,7 @@
 //   crewroom hooks install [--tool claude|codex|copilot] [--scope user|project] [--yes] [--port N]
 //   crewroom hooks remove  [--tool claude|codex|copilot] [--scope user|project] [--yes]
 //   crewroom allow add|remove '<rule>' [--scope local|project|user] [--yes]
+//   crewroom agent model <role> <model> [--scope project|user] [--yes]
 import { spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -17,6 +18,7 @@ import { codex, codexHome } from './adapters/codex/index.ts';
 import { COPILOT_HOOK_EVENTS } from './adapters/copilot/hooks.ts';
 import { copilot, copilotHome } from './adapters/copilot/index.ts';
 import { startApp } from './app.ts';
+import { MODEL_VALUE, ROLE_FILE, withAgentModel } from './agent-file.ts';
 import { isNarrowRule } from './core/fingerprint.ts';
 import { copilotHooksFile, hasCrewroom, HOOK_EVENTS, hookCommand, PLUGIN_ID, pluginEnabled, withAllowRule, withCrewroom, withoutAllowRule, withoutCrewroom } from './hooks-install.ts';
 import { rmSync } from 'node:fs';
@@ -52,6 +54,8 @@ function usage(): never {
   crewroom allow add '<rule>' [--scope local|project|user]
                                                   add a narrow permission rule crewroom suggested (default: local)
   crewroom allow remove '<rule>' [--scope ...]    take it out again
+  crewroom agent model <role> <model> [--scope project|user]
+                                                  set a sub-agent's model: line in .claude/agents/<role>.md
 
 Data lives in ${HOME}. Nothing leaves this machine.`);
   process.exit(0);
@@ -224,6 +228,41 @@ async function allow(action: string | undefined, rule: string | undefined) {
   console.log(action === 'add' ? 'Done. New Claude Code sessions use it.' : 'Removed.');
 }
 
+/** Changes only the model: line of one sub-agent file, as suggested on the Cost tab. Shows the change, asks, backs up. */
+async function agentModel(sub: string | undefined, role: string | undefined, model: string | undefined) {
+  if (sub !== 'model' || !role || !model) usage();
+  if (!ROLE_FILE.test(role)) {
+    console.error(`"${role}" is not a plain agent name, so there is no agent file to change.`);
+    process.exit(2);
+  }
+  if (!MODEL_VALUE.test(model)) {
+    console.error(`Model must be sonnet, opus, haiku, inherit or a full claude-… model id; got "${model}".`);
+    process.exit(2);
+  }
+  const scope = values.scope ?? 'project';
+  const dir = scope === 'project' ? resolve('.claude', 'agents') : scope === 'user' ? join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'agents') : '';
+  if (!dir) {
+    console.error(`Unknown scope "${scope}". Use project or user.`);
+    process.exit(2);
+  }
+  const path = join(dir, `${role}.md`);
+  if (!existsSync(path)) {
+    console.error(`No agent file at ${path}. Nothing was changed.`);
+    process.exit(1);
+  }
+  const text = readFileSync(path, 'utf8');
+  const next = withAgentModel(text, model);
+  if (!next) {
+    console.error(`${path} has no frontmatter (--- … ---). Nothing was changed.`);
+    process.exit(1);
+  }
+  if (next.text === text) return console.log(`${role} already uses model: ${model}.`);
+  console.log(`In ${path}:\n  ${next.before ? `- ${next.before}` : '  (no model: line yet)'}\n  + model: ${model}`);
+  if (!(await confirm('Write this change?'))) return console.log('Nothing was changed.');
+  backupAndWrite(path, next.text);
+  console.log('Done. New sub-agents of this role use it.');
+}
+
 async function importAll() {
   // Same database as the running console; WAL mode lets both write. Port 0: no clash with a running console.
   const app = await startApp({ port: 0, home: HOME, backfillHours: 0, adapters });
@@ -265,6 +304,7 @@ try {
   else if (cmd === 'import') await importAll();
   else if (cmd === 'hooks') await hooks(sub);
   else if (cmd === 'allow') await allow(sub, positionals[2]);
+  else if (cmd === 'agent') await agentModel(sub, positionals[2], positionals[3]);
   else usage();
 } catch (err) {
   const msg = String((err as Error)?.message ?? err);

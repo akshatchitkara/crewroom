@@ -99,6 +99,13 @@ crewroom points at places where agents spend tokens for nothing, across every se
 
   The command shows the change, asks first and keeps a backup. crewroom only adds narrow rules (one program and subcommand) and never suggests destructive or network commands.
 
+- **Repeated work.** In the Timeline, *Files agents keep re-reading* lists files and searches repeated 5 or more times in a project over a week. When the lead is selected, a note flags sub-agents that read the same things. *Prompts and what they led to* shows, for each of your prompts, the requests, tokens, dollars, files edited and test result, and whether you followed up within 2 minutes.
+- **Sub-agent models.** The Cost tab shows, for each sub-agent role, how much of its work only looked (read, searched, fetched) and what the same tokens would cost on Sonnet 5.5. If the role has an agent file, a command to copy changes only its `model:` line, after showing the change and asking:
+
+  ```sh
+  npx crewroom agent model Explore sonnet --scope project   # or user
+  ```
+
 To spot repeats, crewroom keeps each Bash command's program and subcommand (e.g. `npm run test`) and a keyed hash of it that only matches on this machine. The command itself is never stored.
 
 ## Privacy
@@ -109,7 +116,7 @@ To spot repeats, crewroom keeps each Bash command's program and subcommand (e.g.
 - Data lives in `~/.crewroom/` (database mode 0600). Events older than 90 days are removed.
 - From `system` records it reads only compaction sizes and Stop-hook times (the hook script's file name, never its command line).
 - Bash commands are kept as program and subcommand plus a keyed hash (key in `~/.crewroom/fingerprint-key`, mode 0600), never in full.
-- The only files crewroom changes are the ones you approve on the command line: hook settings and allow rules, each with a backup.
+- The only files crewroom changes are the ones you approve on the command line: hook settings, allow rules, and a sub-agent's `model:` line, each with a backup.
 - No telemetry.
 
 ## Development

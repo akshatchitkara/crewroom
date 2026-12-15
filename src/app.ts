@@ -8,7 +8,9 @@ import { extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Adapter, Running } from './core/adapter.ts';
 import { costReport } from './core/cost.ts';
+import { ROLE_FILE } from './agent-file.ts';
 import { loadFingerprintKey } from './core/fingerprint.ts';
+import { hotFiles, promptOutcomes, roleModels, subagentOverlap } from './core/repeats.ts';
 import { allowSuggestions, cacheReport, contextOf, hookHealth, missText, startupBaseline, walkCache } from './core/insights.ts';
 import type { CrewEvent } from './core/event.ts';
 import { RETENTION_DAYS, Store } from './core/store.ts';
@@ -174,18 +176,28 @@ export async function startApp(opts: AppOptions) {
     const s = state.sessions.get(id);
     return s?.title ?? s?.project?.split(/[\\/]/).filter(Boolean).slice(-2).join('/') ?? id.slice(0, 8);
   };
+  // Where a role's agent file lives, if it is a plain file crewroom may offer to change: a project's .claude/agents or the user's.
+  const agentFileFor = (role: string, events: CrewEvent[]) => {
+    if (!ROLE_FILE.test(role)) return undefined;
+    const projects = [...new Set(events.filter((e) => e.agent?.type === role).map((e) => e.session.project).filter((p): p is string => !!p))];
+    for (const project of projects) if (existsSync(join(project, '.claude', 'agents', `${role}.md`))) return { scope: 'project', project };
+    if (existsSync(join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'agents', `${role}.md`))) return { scope: 'user' };
+    return undefined;
+  };
   // Phase 4 history views: cache panel, start-up baseline, hook health, allow suggestions.
   const insights = (range: string) => {
     if (insightsCache && insightsCache.key === range && Date.now() - insightsCache.at < 30_000) return insightsCache.body;
     const since = sinceFor(range) ?? '';
     const day90 = new Date(Date.now() - RETENTION_DAYS * 86_400_000).toISOString();
     const week = new Date(Date.now() - 7 * 86_400_000).toISOString();
+    const roleEvents = store.kindsSince(['usage', 'tool.start'], since).filter((e) => e.agent?.type);
     const body = {
       // Cache figures follow Claude's prompt-cache rules, so other tools are left out.
       cache: cacheReport(store.kindsSince(['usage', 'compact'], since).filter((e) => e.runtime === 'claude-code'), sessionName),
       baseline: startupBaseline(store.firstUsages(day90).filter((e) => e.runtime === 'claude-code').map((e) => ({ session: e.session.id, project: e.session.project ?? state.project(e.session.id), ts: e.ts, tokens: contextOf(e.usage!) }))),
       hooks: hookHealth(store.kindsSince(['hook', 'tool.start'], since)),
       suggestions: allowSuggestions(store.kindsSince(['needs_input'], week), rulesFor),
+      roles: roleModels(roleEvents).map((r) => ({ ...r, agentFile: agentFileFor(r.role, roleEvents) })),
     };
     insightsCache = { key: range, at: Date.now(), body };
     return body;
@@ -250,6 +262,17 @@ export async function startApp(opts: AppOptions) {
           for (const m of misses) if (who === undefined || m.agent === who) events.push({ kind: 'cache.miss', ts: m.ts, text: missText(m) });
           events.sort((a, b) => b.ts.localeCompare(a.ts));
           return send(res, 200, events.slice(0, 300));
+        }
+        case '/api/hot': {
+          const project = url.searchParams.get('project');
+          if (!project) return send(res, 400, { error: 'project required' });
+          return send(res, 200, hotFiles(store.kindsSince(['tool.start'], new Date(Date.now() - 7 * 86_400_000).toISOString()), project));
+        }
+        case '/api/overlap':
+        case '/api/prompts': {
+          const session = url.searchParams.get('session');
+          if (!session) return send(res, 400, { error: 'session required' });
+          return send(res, 200, url.pathname === '/api/overlap' ? subagentOverlap(store.sessionKinds(session, ['tool.start'])) : promptOutcomes(store.sessionKinds(session, ['prompt', 'usage', 'tool.start', 'tool.end'])));
         }
         case '/api/insights':
           return send(res, 200, insights(url.searchParams.get('range') ?? '30d'));

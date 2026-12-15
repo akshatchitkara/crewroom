@@ -248,6 +248,32 @@ test('phase 4: cost tab shows the cache, start-up and hook health panels', async
   await expect(body.getByRole('row', { name: /PostToolUse:Bash/ })).toContainText('1 (100%)');
 });
 
+test('phase 4 part B: prompt outcomes, hot files, sub-agent overlap and model right-sizing', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('row', { name: /Explore auth/ }).click();
+  await expect(page.locator('#tl-extra')).toContainText('Explore #1 and Explore #2 read or searched the same 10 things');
+
+  await page.locator('#tl-filter').selectOption('outcomes');
+  const first = page.locator('#timeline li', { hasText: 'Find where login tokens are checked' });
+  await expect(first).toContainText('25 requests · 553k tokens'); // 5 by the lead and 20 by the two explorers it started
+  await expect(first).toContainText('1 file edited');
+  await expect(first).toContainText('You followed up within 2 minutes');
+  await expect(page.locator('#timeline li', { hasText: 'Only the API side' })).toContainText('1 request');
+
+  await page.locator('#tl-filter').selectOption('hot');
+  const hot = page.locator('#timeline li', { hasText: '/work/shop/src/a.ts' });
+  await expect(hot).toContainText('5×'); // 3 lead reads + 2 explorers; the read after the edit is not counted
+  await expect(hot).toContainText('by 3 agents');
+  await hot.getByRole('button', { name: '/work/shop/src/a.ts' }).click();
+  await expect(page.locator('#timeline')).toContainText('Calls on /work/shop/src/a.ts by every agent of this session (7)');
+
+  await page.getByRole('tab', { name: 'Cost' }).click();
+  const models = page.locator('#cost-insights');
+  await expect(models.getByRole('heading', { name: 'Sub-agent models' })).toBeVisible();
+  await expect(models.getByRole('row', { name: /^Explore opus/ })).toContainText('100%');
+  await expect(models.getByRole('button', { name: 'Copy command' })).toHaveAttribute('data-command', 'npx crewroom agent model Explore sonnet --scope user');
+});
+
 for (const tab of ['Board', 'Inbox', 'Cost', 'Office']) {
   test(`no accessibility violations: ${tab}`, async ({ page }) => {
     await page.goto('/');

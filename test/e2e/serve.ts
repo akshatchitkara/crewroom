@@ -62,6 +62,32 @@ session(shop, 's-shop-edit', [
   { ...base('s-shop-edit', shop, at(15)), type: 'assistant', uuid: 'ce1', requestId: 'cr1', message: { id: 'cm1', model: 'claude-opus-5-5', content: [{ type: 'tool_use', id: 'cet1', name: 'Write', input: { file_path: '/work/shop/src/cart.ts', content: 'x' } }] } },
 ]);
 
+// Phase 4 part B: two Explore sub-agents read the same files, the lead re-reads one,
+// and the second prompt follows the first within 2 minutes.
+const use = (id: string, read: number, write = 0) => ({ id, model: 'claude-opus-5-5', usage: { input_tokens: 10, output_tokens: 100, cache_read_input_tokens: read, cache_creation_input_tokens: write } });
+const readTool = (id: string, file: string) => ({ type: 'tool_use', id, name: 'Read', input: { file_path: file } });
+const exDir = session(shop, 's-explore', [
+  { type: 'custom-title', sessionId: 's-explore', customTitle: 'Explore auth' },
+  { ...base('s-explore', shop, at(300)), type: 'user', uuid: 'xp1', promptId: 'xpp1', message: { content: 'Find where login tokens are checked' } },
+  { ...base('s-explore', shop, at(299)), type: 'assistant', uuid: 'x1', requestId: 'xr1', message: { ...use('xm1', 0, 30000), content: [readTool('xt1', '/work/shop/src/a.ts')] } },
+  { ...base('s-explore', shop, at(298)), type: 'assistant', uuid: 'x2', requestId: 'xr2', message: { ...use('xm2', 30000), content: [readTool('xt2', '/work/shop/src/a.ts')] } },
+  { ...base('s-explore', shop, at(297)), type: 'assistant', uuid: 'x3', requestId: 'xr3', message: { ...use('xm3', 30000), content: [readTool('xt3', '/work/shop/src/a.ts')] } },
+  { ...base('s-explore', shop, at(296)), type: 'assistant', uuid: 'x4', requestId: 'xr4', message: { ...use('xm4', 30000), content: [{ type: 'tool_use', id: 'xt4', name: 'Edit', input: { file_path: '/work/shop/src/a.ts', old_string: 'a', new_string: 'b' } }] } },
+  { ...base('s-explore', shop, at(295)), type: 'assistant', uuid: 'x5', requestId: 'xr5', message: { ...use('xm5', 30000), content: [readTool('xt5', '/work/shop/src/a.ts')] } },
+  { ...base('s-explore', shop, at(240)), type: 'user', uuid: 'xp2', promptId: 'xpp2', message: { content: 'Only the API side, please' } },
+  { ...base('s-explore', shop, at(239)), type: 'assistant', uuid: 'x6', requestId: 'xr6', message: use('xm6', 30000) },
+]);
+const exSub = join(exDir, 's-explore', 'subagents');
+mkdirSync(exSub, { recursive: true });
+for (const [k, id] of [[1, 'ex1'], [2, 'ex2']] as const) {
+  writeFileSync(join(exSub, `agent-${id}.meta.json`), line({ agentType: 'Explore', description: 'find token checks', finished: true }));
+  const tools = [...['a', 'b', 'c', 'd', 'e', 'f'].map((f, i) => readTool(`${id}r${i}`, `/work/shop/src/${f}.ts`)), ...['token', 'login', 'verify', 'jwt'].map((p, i) => ({ type: 'tool_use', id: `${id}g${i}`, name: 'Grep', input: { pattern: p } }))];
+  writeFileSync(join(exSub, `agent-${id}.jsonl`), tools.map((t, i) => line({ ...base('s-explore', shop, at(290 - k * 12 - i)), type: 'assistant', uuid: `${id}u${i}`, agentId: id, requestId: `${id}q${i}`, message: { ...use(`${id}m${i}`, i ? 20000 : 0, i ? 0 : 20000), content: [t] } })).join('\n') + '\n');
+}
+// A user-level agent file, so the model suggestion can offer its command.
+mkdirSync(join(claudeDir, 'agents'), { recursive: true });
+writeFileSync(join(claudeDir, 'agents', 'Explore.md'), '---\nname: Explore\ndescription: Finds things\nmodel: opus\n---\nExplore the code.\n');
+
 session('/work/blog', 's-blog', [
   { type: 'ai-title', sessionId: 's-blog', aiTitle: 'Blog post draft' },
   { ...base('s-blog', '/work/blog', at(30)), type: 'user', uuid: 'b1', promptId: 'bp1', message: { content: 'Write the launch post' } },

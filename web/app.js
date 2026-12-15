@@ -310,6 +310,13 @@ async function loadCost() {
       ...i.baseline.filter((b) => b.flagged).slice(0, 3).map((b) => el('p', { class: 'warn' }, `${short(b.project)}: start-up context grew from ${fmtK(b.before)} to ${fmtK(b.tokens)} tokens around ${new Date(b.since).toLocaleDateString()}. It is paid on every request of every session and sub-agent.`)),
       el('p', { class: 'muted' }, 'Tokens on the first request of each session (system prompt, tools, CLAUDE.md, memory, MCP servers), latest 3 sessions against the 14 days before, over 90 days. To trim it, move CLAUDE.md sections into skills or path rules; Anthropic suggests keeping CLAUDE.md under 200 lines.'),
     ) : el('p', { class: 'muted' }, 'No sessions in the last 90 days.'),
+    el('h3', {}, 'Sub-agent models'),
+    i.roles.length ? el('div', {},
+      tbl([['Role'], ['Model'], ['Tokens', 1], ['Spend', 1], ['Only looked', 1], ['Same tokens on Sonnet 5.5', 1]],
+        i.roles.slice(0, 15).map((r) => el('tr', {}, td(r.role), td((r.model ?? '').replace(/^claude-/, '')), td(fmtK(r.tokens), 1), td(r.usd != null ? fmtUsd(r.usd) : 'no price', 1), td(`${Math.round(r.lookShare * 100)}%`, 1, r.suggest ? 'warn' : ''), td(r.cheaperUsd != null ? fmtUsd(r.cheaperUsd) : '', 1)))),
+      ...i.roles.filter((r) => r.suggest).slice(0, 3).map(roleSuggestion),
+      el('p', { class: 'muted' }, '"Only looked" is the share of tool calls that read, searched or fetched. A role that mostly looks may do as well on a cheaper model; the Sonnet figure is an estimate from the same tokens, and quality may differ.'),
+    ) : el('p', { class: 'muted' }, 'No sub-agents in this period.'),
     el('h3', {}, 'Hook health'),
     i.hooks.length ? el('div', {},
       tbl([['Hook'], ['Runs', 1], ['Median', 1], ['Slowest (p95)', 1], ['Blocks', 1], ['Retried after a block', 1]],
@@ -317,6 +324,15 @@ async function loadCost() {
       i.hooks.some((h) => h.slow || h.blocksOften) ? el('p', { class: 'warn' }, 'Hooks marked in amber are slow (over 1 second) or block often. A clearer block message, or a rule in CLAUDE.md, may save turns.') : null,
     ) : el('p', { class: 'muted' }, 'No hook runs in this period.'),
   ));
+}
+function roleSuggestion(r) {
+  const text = `${r.role}: ${Math.round(r.lookShare * 100)}% of its tool calls only looked, and it ran on ${(r.model ?? '').replace(/^claude-/, '')} for ${fmtUsd(r.usd)}. On Sonnet 5.5 the same tokens would cost about ${fmtUsd(r.cheaperUsd)}.`;
+  if (!r.agentFile) return el('p', { class: 'warn' }, text, el('span', { class: 'muted' }, ' This role has no agent file crewroom can change (a built-in or plugin agent).'));
+  const cmd = `${r.agentFile.scope === 'project' ? `cd ${shq(r.agentFile.project)} && ` : ''}npx crewroom agent model ${r.role} sonnet --scope ${r.agentFile.scope}`;
+  const btn = el('button', { type: 'button', 'data-command': cmd }, 'Copy command');
+  btn.addEventListener('click', (e) => copy(cmd, e.currentTarget, 'Copy command'));
+  return el('div', { class: 'notice' }, el('div', {}, text), el('div', { class: 'actions' }, btn, ' ', el('code', {}, cmd)),
+    el('div', { class: 'muted' }, 'The command changes only the model: line of the agent file, after showing the change and asking. It keeps a backup.'));
 }
 const CAUSES = { idle: 'idle too long', model: 'model switched', compaction: 'after a compaction', unknown: 'unknown' };
 
@@ -375,9 +391,14 @@ $('pause').addEventListener('click', (e) => {
 });
 
 // ---------- timeline ----------
-$('tl-filter').addEventListener('change', () => selected && loadTimeline());
+$('tl-filter').addEventListener('change', () => {
+  tlFile = null;
+  if (selected) loadTimeline();
+});
+let tlFile = null; // when set, the Timeline shows only tool calls on this file, from every agent of the session
 
 function select(sessionId, workerId) {
+  if (selected?.sessionId !== sessionId) tlFile = null;
   selected = { sessionId, workerId };
   render();
   loadTimeline();
@@ -388,8 +409,19 @@ async function loadTimeline() {
   const s = data.sessions.find((x) => x.id === sessionId);
   const w = workerId === 'lead' ? null : s?.agents.find((a) => a.id === workerId);
   $('tl-who').textContent = s ? `${w ? w.type ?? 'sub-agent' : 'Lead'} · ${label(s)}` : '';
-  const events = await (await fetch(`/api/timeline?session=${encodeURIComponent(sessionId)}&agent=${encodeURIComponent(workerId)}`)).json();
   const f = $('tl-filter').value;
+  renderOverlap(sessionId, workerId);
+  if (f === 'outcomes') return renderOutcomes(sessionId);
+  if (f === 'hot') return renderHot(s);
+  const events = await (await fetch(`/api/timeline?session=${encodeURIComponent(sessionId)}${tlFile ? '' : `&agent=${encodeURIComponent(workerId)}`}`)).json();
+  if (tlFile) {
+    const shownFile = events.filter((e) => e.kind === 'tool.start' && (e.tool?.files ?? []).includes(tlFile));
+    $('timeline').replaceChildren(
+      el('li', {}, el('span', {}, ''), el('span', {}, `Calls on ${tlFile} by every agent of this session (${shownFile.length}) `, el('button', { type: 'button', onclick: () => { tlFile = null; loadTimeline(); } }, 'Show everything'))),
+      ...shownFile.map((e) => el('li', {}, el('time', { datetime: e.ts }, clock(e.ts)), el('span', {}, `${e.agent ? e.agent.type ?? 'sub-agent' : 'lead'}: ${e.tool.name}`))),
+    );
+    return;
+  }
   const shown = events.filter((e) =>
     f === 'all' ? e.kind !== 'title' && e.kind !== 'cost' && (e.kind !== 'hook' || e.hook?.blocked)
     : f === 'tool' ? e.kind === 'tool.start'
@@ -428,6 +460,45 @@ async function loadTimeline() {
     else what = e.kind;
     return el('li', {}, el('time', { datetime: e.ts }, new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })), el('span', { class: cls }, what));
   }));
+}
+
+const clock = (ts) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+
+// Phase 4 part B: sub-agents of this session that read the same things.
+async function renderOverlap(sessionId, workerId) {
+  if (workerId !== 'lead') return $('tl-extra').replaceChildren();
+  const pairs = await (await fetch(`/api/overlap?session=${encodeURIComponent(sessionId)}`)).json();
+  if (selected?.sessionId !== sessionId) return;
+  $('tl-extra').replaceChildren(...pairs.slice(0, 3).map((p) => el('p', { class: 'warn' },
+    `${p.a} and ${p.b} read or searched the same ${p.shared} things${p.examples.length ? ` (e.g. ${p.examples.slice(0, 3).map(shortFile).join(', ')})` : ''}. `,
+    el('span', { class: 'muted' }, "Each sub-agent misses the parent's cache, so this is paid in full; one explorer, or passing findings on, would avoid it."))));
+}
+
+async function renderOutcomes(sessionId) {
+  const rows = await (await fetch(`/api/prompts?session=${encodeURIComponent(sessionId)}`)).json();
+  if (!rows.length) return $('timeline').replaceChildren(el('li', { class: 'muted' }, el('span', {}, ''), el('span', {}, 'No prompts in this session.')));
+  $('timeline').replaceChildren(...rows.map((r) => el('li', {}, el('time', { datetime: r.ts }, clock(r.ts)), el('span', {},
+    el('div', { class: 'prompt' }, `You: ${r.text}`),
+    el('div', { class: 'muted' }, [
+      `${r.turns} ${r.turns === 1 ? 'request' : 'requests'}`, `${fmtK(r.tokens)} tokens`, r.usd != null ? `about ${fmtUsd(r.usd)}` : null,
+      `${r.files} ${r.files === 1 ? 'file' : 'files'} edited`, r.tests ? `tests ${r.tests.passed} passed, ${r.tests.failed} failed` : null,
+    ].filter(Boolean).join(' · ')),
+    r.corrected ? el('div', { class: 'warn' }, 'You followed up within 2 minutes') : null))));
+}
+
+async function renderHot(s) {
+  if (!s?.project) return $('timeline').replaceChildren(el('li', { class: 'muted' }, el('span', {}, ''), el('span', {}, 'This session has no project folder.')));
+  const hot = await (await fetch(`/api/hot?project=${encodeURIComponent(s.project)}`)).json();
+  const items = [
+    ...hot.files.map((x) => el('li', {}, el('span', { class: 'num' }, `${x.reads}×`), el('span', {},
+      el('button', { type: 'button', class: 'linklike', onclick: () => { tlFile = x.file; $('tl-filter').value = 'all'; loadTimeline(); } }, x.file),
+      el('span', { class: 'muted' }, ` read in ${x.sessions} ${x.sessions === 1 ? 'session' : 'sessions'} by ${x.agents} ${x.agents === 1 ? 'agent' : 'agents'}`)))),
+    ...hot.searches.map((x) => el('li', {}, el('span', { class: 'num' }, `${x.runs}×`), el('span', {}, `${x.tool}: ${x.pattern}`, el('span', { class: 'muted' }, ` in ${x.sessions} ${x.sessions === 1 ? 'session' : 'sessions'}`)))),
+  ];
+  $('timeline').replaceChildren(
+    el('li', {}, el('span', {}, ''), el('span', { class: 'muted' }, `Read or searched 5 times or more in ${short(s.project)} over 7 days. A read right after an edit of the same file is not counted. A one-line pointer in CLAUDE.md, a path rule or a skill can save the rediscovery. Counts only: crewroom does not store how big each read was.`)),
+    ...(items.length ? items : [el('li', { class: 'muted' }, el('span', {}, ''), el('span', {}, 'Nothing read that often this week.'))]),
+  );
 }
 
 // ---------- import ----------
