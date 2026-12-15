@@ -11,6 +11,8 @@ Part A (sections 1 to 10) is built. Deviations, found while building against Cla
 - The Office text list gets the Stop button; the drawing does not.
 - The README section from section 13 was written with Part A.
 
+Section 12 (Codex and Copilot, start only) is **deferred** by the owner on 15 Dec 2026: neither CLI is installed on the build machine, so their command lines can't be checked against their own `--help` as this plan requires. It comes back as its own change when needed.
+
 Part B section 11 (continue a session started elsewhere) is built. The copy's new session ID is read from the run's first output line that names one. Building it also found two bugs, fixed in the same change: a follow-up could be started twice when more than one run was listed, and a `hidden` folder field stayed visible in the dialog.
 
 ## Goal
