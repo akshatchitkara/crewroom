@@ -553,6 +553,14 @@ function continueButton(s) {
 function renderRunPanel(sessionId) {
   const r = runFor(sessionId);
   if (!r) {
+    // The original of a copy: say where the copy is (its new ID arrives after it starts).
+    const copyOf = runs().list.filter((x) => x.continued?.copy && x.continued.from === sessionId).at(-1);
+    if (copyOf) {
+      return $('tl-run').replaceChildren(el('div', { class: 'run-item' },
+        el('div', {}, el('span', { class: `pill ${isRunning(copyOf) ? 'working' : 'idle'}` }, runStatusText[copyOf.status] ?? copyOf.status), ' Copy continued in crewroom'),
+        el('div', { class: 'muted' }, 'This original is never written to.'),
+        el('div', { class: 'actions' }, el('button', { type: 'button', onclick: () => select(copyOf.session, 'lead') }, 'Show the copy'))));
+    }
     const s = data.sessions.find((x) => x.id === sessionId);
     const b = s && continueButton(s);
     return $('tl-run').replaceChildren(...(b ? [el('div', { class: 'actions' }, b,

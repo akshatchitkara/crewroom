@@ -15,6 +15,8 @@ export function fromHook(payload: unknown): CrewEvent[] {
   const name = typeof p.hook_event_name === 'string' ? p.hook_event_name : undefined;
   if (!sessionId || !name) return [];
   const ts = new Date().toISOString();
+  // Two different prompts in one millisecond must not share an id; the same payload sent twice still does.
+  const digest = eventId(JSON.stringify(p));
   const agent = typeof p.agent_id === 'string' ? { id: p.agent_id, type: typeof p.agent_type === 'string' ? p.agent_type : undefined } : null;
   const useId = typeof p.tool_use_id === 'string' ? p.tool_use_id : undefined;
   const base = (kind: CrewEvent['kind'], key: string): CrewEvent => ({
@@ -27,7 +29,7 @@ export function fromHook(payload: unknown): CrewEvent[] {
           ? eventId(RUNTIME, sessionId, agent?.id, `prompt:${p.prompt_id}`, kind)
           : kind === 'agent.stop' && agent
             ? eventId(RUNTIME, sessionId, agent.id, 'finished', kind)
-            : eventId('hook', sessionId, agent?.id, key, kind, ts),
+            : eventId('hook', sessionId, agent?.id, key, kind, ts, digest),
     ts,
     runtime: RUNTIME,
     source: 'hook',

@@ -136,3 +136,15 @@ test('status: waiting when the lead needs input, cleared by the next activity', 
   for (const e of fromHook({ session_id: 's1', hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 't1' })) state.apply({ ...e, ts: '2026-12-15T04:00:01.000Z' });
   assert.equal(state.snapshot(now)[0].status, 'working');
 });
+
+test('hooks: two different permission prompts in the same millisecond are both kept; the same one twice is one', async (t) => {
+  const { fromHook } = await import('../src/adapters/claude-code/hooks.ts');
+  t.mock.timers.enable({ apis: ['Date'], now: 1_765_800_000_000 }); // every event gets the same timestamp
+  const ask = (command: string) => fromHook({ session_id: 'S', hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command } })[0];
+  const a = ask('npm run lint');
+  const b = ask('npm run test');
+  const again = ask('npm run lint');
+  assert.equal(a.ts, b.ts);
+  assert.notEqual(a.id, b.id);
+  assert.equal(a.id, again.id);
+});
