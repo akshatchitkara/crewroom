@@ -6,8 +6,11 @@
 //   crewroom hooks remove  [--tool claude|codex|copilot] [--scope user|project] [--yes]
 //   crewroom allow add|remove '<rule>' [--scope local|project|user] [--yes]
 //   crewroom agent model <role> <model> [--scope project|user] [--yes]
+//   crewroom runs on|off|limits|stop-all          starting agents from the page (phase 5, opt-in)
+//   crewroom audit [--days N]                     what crewroom itself did
+//   crewroom open                                 open the console with its launch key
 import { spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -22,6 +25,8 @@ import { MODEL_VALUE, ROLE_FILE, withAgentModel } from './agent-file.ts';
 import { isNarrowRule } from './core/fingerprint.ts';
 import { copilotHooksFile, hasCrewroom, HOOK_EVENTS, hookCommand, PLUGIN_ID, pluginEnabled, withAllowRule, withCrewroom, withoutAllowRule, withoutCrewroom } from './hooks-install.ts';
 import { rmSync } from 'node:fs';
+import { Store } from './core/store.ts';
+import { claudeVersion, configPath, DEFAULT_LIMITS, findOnPath, MIN_CLAUDE, readLaunchKey, readRunsConfig, versionAtLeast, type ActionRow } from './runs.ts';
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -33,6 +38,12 @@ const { values, positionals } = parseArgs({
     tool: { type: 'string', default: 'claude' },
     yes: { type: 'boolean', short: 'y' },
     help: { type: 'boolean', short: 'h' },
+    path: { type: 'string' },
+    budget: { type: 'string' },
+    turns: { type: 'string' },
+    daily: { type: 'string' },
+    'max-concurrent': { type: 'string' },
+    days: { type: 'string' },
   },
 });
 
@@ -56,6 +67,12 @@ function usage(): never {
   crewroom allow remove '<rule>' [--scope ...]    take it out again
   crewroom agent model <role> <model> [--scope project|user]
                                                   set a sub-agent's model: line in .claude/agents/<role>.md
+  crewroom runs on [--path <claude>]              let the page start Claude Code agents (off by default)
+  crewroom runs off                               turn it off and stop running agents
+  crewroom runs limits [--max-concurrent N] [--budget USD] [--turns N] [--daily USD]
+  crewroom runs stop-all                          stop every agent crewroom started
+  crewroom audit [--days 7]                       list what crewroom itself did
+  crewroom open                                   open the console (with its launch key)
 
 Data lives in ${HOME}. Nothing leaves this machine.`);
   process.exit(0);
@@ -118,6 +135,7 @@ async function codexHooks(action: 'install' | 'remove') {
   console.log(action === 'install' ? `Add one hook on: ${CODEX_HOOK_EVENTS.join(', ')}\nCommand:\n  ${command}\nCodex support is experimental. Your other hooks stay as they are.` : 'Remove the crewroom hooks. Your other hooks stay as they are.');
   if (!(await confirm('Write this change?'))) return console.log('Nothing was changed.');
   backupAndWrite(path, `${JSON.stringify(next, null, 2)}\n`);
+  audit({ action: `hooks.${action}`, folder: path, tool: 'codex', result: 'written' });
   console.log(action === 'install' ? 'Installed. In Codex, open /hooks and trust the crewroom hook once; Codex skips new hooks until you do.' : 'Removed.');
 }
 
@@ -129,6 +147,7 @@ async function copilotHooks(action: 'install' | 'remove') {
     console.log(`Delete: ${path}`);
     if (!(await confirm('Delete this file?'))) return console.log('Nothing was changed.');
     rmSync(path);
+    audit({ action: 'hooks.remove', folder: path, tool: 'copilot', result: 'deleted' });
     return console.log('Removed.');
   }
   const content = `${JSON.stringify(copilotHooksFile(PORT, headerPath(), COPILOT_HOOK_EVENTS), null, 2)}\n`;
@@ -137,6 +156,7 @@ async function copilotHooks(action: 'install' | 'remove') {
   console.log(`One hook on: ${COPILOT_HOOK_EVENTS.join(', ')}. Copilot support is experimental. macOS and Linux only for now.`);
   if (!(await confirm('Write this file?'))) return console.log('Nothing was changed.');
   backupAndWrite(path, content);
+  audit({ action: 'hooks.install', folder: path, tool: 'copilot', result: 'written' });
   console.log('Installed. Start a new Copilot session to load it.');
 }
 
@@ -199,6 +219,7 @@ async function hooks(action: string | undefined) {
     console.log(`Backup: ${backup}`);
   }
   writeFileSync(path, `${JSON.stringify(next, null, 2)}\n`);
+  audit({ action: `hooks.${action}`, folder: path, result: 'written' });
   console.log(action === 'install' ? 'Installed. Start crewroom to see permission prompts in the inbox.' : 'Removed.');
 }
 
@@ -225,6 +246,7 @@ async function allow(action: string | undefined, rule: string | undefined) {
   console.log(`${action === 'add' ? 'Add to' : 'Remove from'} permissions.allow in ${path}:\n  ${action === 'add' ? '+' : '-'} "${rule}"`);
   if (!(await confirm('Write this change?'))) return console.log('Nothing was changed.');
   backupAndWrite(path, JSON.stringify(next, null, 2) + '\n');
+  audit({ action: `allow.${action}`, folder: path, detail: rule, result: 'written' });
   console.log(action === 'add' ? 'Done. New Claude Code sessions use it.' : 'Removed.');
 }
 
@@ -260,7 +282,135 @@ async function agentModel(sub: string | undefined, role: string | undefined, mod
   console.log(`In ${path}:\n  ${next.before ? `- ${next.before}` : '  (no model: line yet)'}\n  + model: ${model}`);
   if (!(await confirm('Write this change?'))) return console.log('Nothing was changed.');
   backupAndWrite(path, next.text);
+  audit({ action: 'agent.model', folder: path, detail: `${role} ${model}`, result: 'written' });
   console.log('Done. New sub-agents of this role use it.');
+}
+
+/** One audit row from the CLI, in the same database as the console. Never fails the command. */
+function audit(row: ActionRow) {
+  try {
+    const store = new Store(join(HOME, 'crewroom.db'));
+    store.addAction(row);
+    store.close();
+  } catch {
+    // the change itself succeeded; the log is best effort here
+  }
+}
+
+function writeConfig(next: Record<string, unknown>) {
+  mkdirSync(HOME, { recursive: true, mode: 0o700 });
+  backupAndWrite(configPath(HOME), `${JSON.stringify(next, null, 2)}\n`);
+  try {
+    chmodSync(configPath(HOME), 0o600);
+  } catch {
+    // Windows
+  }
+}
+
+/** POST to the running console with the launch key from its 0600 file. */
+async function toConsole(path: string): Promise<Response | undefined> {
+  const key = readLaunchKey(HOME);
+  if (!key) return undefined;
+  try {
+    return await fetch(`http://127.0.0.1:${PORT}${path}`, { method: 'POST', headers: { 'x-crewroom-ui': '1', 'x-crewroom-key': key, 'content-type': 'application/json' }, body: '{}' });
+  } catch {
+    return undefined;
+  }
+}
+
+function money(v: string | undefined, name: string, max: number): number | undefined {
+  if (v === undefined) return undefined;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0 || n > max) {
+    console.error(`--${name} must be a number above 0 and at most ${max}.`);
+    process.exit(2);
+  }
+  return n;
+}
+
+async function runs(sub: string | undefined) {
+  const current = readJson(configPath(HOME)) as Record<string, any>;
+  const before = { ...DEFAULT_LIMITS, ...(current.runs ?? {}) };
+  if (sub === 'stop-all') {
+    const res = await toConsole('/api/runs/stop-all');
+    if (!res) return console.log(`No crewroom console answered on port ${PORT}. Nothing is running from it.`);
+    const body = (await res.json().catch(() => ({}))) as { stopped?: number };
+    return console.log(res.ok ? `Stopping ${body.stopped ?? 0} agent(s).` : `The console refused: ${res.status}.`);
+  }
+  if (sub === 'off') {
+    if (current.runs?.enabled !== true) console.log('Starting agents is already off.');
+    else {
+      console.log(`In ${configPath(HOME)}:\n  - "enabled": true\n  + "enabled": false`);
+      if (!(await confirm('Turn off starting agents?'))) return console.log('Nothing was changed.');
+      writeConfig({ ...current, runs: { ...current.runs, enabled: false } });
+      audit({ action: 'runs.off', result: 'turned off' });
+    }
+    const res = await toConsole('/api/runs/stop-all');
+    if (res?.ok) console.log(`Stopped ${((await res.json()) as { stopped: number }).stopped} running agent(s).`);
+    return console.log('Off. The page no longer offers to start agents.');
+  }
+  if (sub === 'limits') {
+    const next = {
+      ...before,
+      ...(values['max-concurrent'] !== undefined && { maxConcurrent: Math.floor(money(values['max-concurrent'], 'max-concurrent', 10)!) }),
+      ...(values.budget !== undefined && { maxBudgetUsd: money(values.budget, 'budget', 1_000) }),
+      ...(values.turns !== undefined && { maxTurns: Math.floor(money(values.turns, 'turns', 10_000)!) }),
+      ...(values.daily !== undefined && { dailyUsd: money(values.daily, 'daily', 10_000) }),
+    };
+    const changes = (['maxConcurrent', 'maxBudgetUsd', 'maxTurns', 'dailyUsd'] as const).filter((k) => next[k] !== before[k]);
+    if (!changes.length) return console.log(`Limits: ${before.maxConcurrent} at once, $${before.maxBudgetUsd} and ${before.maxTurns} turns per run, $${before.dailyUsd} a day. Change them with --max-concurrent, --budget, --turns or --daily.`);
+    console.log(`In ${configPath(HOME)}:`);
+    for (const k of changes) console.log(`  ${k}: ${before[k]} -> ${next[k]}`);
+    if (!(await confirm('Write these limits?'))) return console.log('Nothing was changed.');
+    writeConfig({ ...current, runs: { ...(current.runs ?? {}), ...Object.fromEntries(changes.map((k) => [k, next[k]])) } });
+    audit({ action: 'runs.limits', result: changes.map((k) => `${k} ${next[k]}`).join(', ') });
+    return console.log('Saved. New runs use them.');
+  }
+  if (sub !== 'on') usage();
+  const path = values.path ? resolve(values.path) : current.runs?.claudePath ?? findOnPath('claude');
+  if (!path) {
+    console.error('Claude Code (claude) is not on your PATH. Give its path: npx crewroom runs on --path /path/to/claude');
+    process.exit(1);
+  }
+  const version = claudeVersion(path);
+  if (!version) {
+    console.error(`Could not run "${path} --version". Nothing was changed.`);
+    process.exit(1);
+  }
+  if (!versionAtLeast(version, MIN_CLAUDE)) {
+    console.error(`Claude Code ${version} is too old; starting agents needs ${MIN_CLAUDE} or newer. Nothing was changed.`);
+    process.exit(1);
+  }
+  const runsNext = { ...(current.runs ?? {}), enabled: true, ...(values.path || !findOnPath('claude') ? { claudePath: path } : {}) };
+  console.log(`File: ${configPath(HOME)}`);
+  console.log(`  + "runs": ${JSON.stringify(runsNext)}`);
+  console.log(`Claude Code ${version} at ${path}.`);
+  console.log(`The page will be able to start Claude Code agents in folders you have already used it in, with your own settings and login.`);
+  console.log(`It never uses bypass or auto mode and never adds allow rules. Limits: ${before.maxConcurrent} at once, $${before.maxBudgetUsd} and ${before.maxTurns} turns per run, $${before.dailyUsd} a day (estimates at API prices).`);
+  if (!(await confirm('Turn on starting agents?'))) return console.log('Nothing was changed.');
+  writeConfig({ ...current, runs: runsNext });
+  audit({ action: 'runs.on', result: `Claude Code ${version}` });
+  console.log('On. Reload the crewroom page; a Start agent button appears on the Board. Turn it off with: npx crewroom runs off');
+}
+
+async function auditList() {
+  const days = Math.min(365, Math.max(1, Number(values.days ?? 7) || 7));
+  const store = new Store(join(HOME, 'crewroom.db'));
+  const rows = store.actions(new Date(Date.now() - days * 86_400_000).toISOString());
+  store.close();
+  if (!rows.length) return console.log(`crewroom took no actions in the last ${days} day(s).`);
+  for (const r of rows) {
+    const where = r.folder ? `  ${r.folder}` : '';
+    const what = [r.tool, r.detail].filter(Boolean).join(' ');
+    console.log(`${r.ts?.replace('T', ' ').slice(0, 19)}  ${r.action.padEnd(18)} ${r.result ?? ''}${what ? `  [${what}]` : ''}${r.costUsd !== undefined ? `  ~$${r.costUsd.toFixed(2)}` : ''}${where}`);
+  }
+}
+
+function openConsole() {
+  const key = readLaunchKey(HOME);
+  const url = `http://127.0.0.1:${PORT}/${key ? `#key=${key}` : ''}`;
+  console.log(url);
+  openBrowser(url);
 }
 
 async function importAll() {
@@ -288,7 +438,8 @@ async function importAll() {
 async function serve() {
   const app = await startApp({ port: PORT, home: HOME, backfillHours: BACKFILL_HOURS, adapters, log: (m) => console.log(`crewroom: ${m}`) });
   console.log(`crewroom: ${app.url}  (reading the last ${BACKFILL_HOURS}h of sessions…)`);
-  if (values.open && !values['no-open']) openBrowser(app.url);
+  if (values.open && !values['no-open']) openBrowser(app.openUrl);
+  if (readRunsConfig(HOME).enabled) console.log('crewroom: starting agents is on. To open the page again with its key: npx crewroom open');
   const started = Date.now();
   void app.ready.then(() => console.log(`crewroom: ready, ${app.sessions()} sessions from the last ${BACKFILL_HOURS}h (${((Date.now() - started) / 1000).toFixed(1)}s)`));
   const stop = async () => {
@@ -307,6 +458,9 @@ try {
   else if (cmd === 'hooks') await hooks(sub);
   else if (cmd === 'allow') await allow(sub, positionals[2]);
   else if (cmd === 'agent') await agentModel(sub, positionals[2], positionals[3]);
+  else if (cmd === 'runs') await runs(sub);
+  else if (cmd === 'audit') await auditList();
+  else if (cmd === 'open') openConsole();
   else usage();
 } catch (err) {
   const msg = String((err as Error)?.message ?? err);

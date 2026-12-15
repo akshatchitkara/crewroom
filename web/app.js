@@ -10,6 +10,40 @@ const announced = new Set();
 
 const office = new Office($('office-canvas'), (w) => select(w.sessionId, w.workerId));
 
+// ---------- phase 5: the launch key ----------
+// The key comes in the link's fragment (never sent to the server or logged), is kept for this tab only,
+// and then taken out of the address bar.
+const keyMatch = location.hash.match(/key=([0-9a-f]{48})/);
+if (keyMatch) {
+  sessionStorage.setItem('crewroom-key', keyMatch[1]);
+  history.replaceState(null, '', location.pathname + location.search);
+}
+const launchKey = () => sessionStorage.getItem('crewroom-key');
+async function runApi(path, body = {}) {
+  const key = launchKey();
+  if (!key) return { ok: false, error: 'This tab has no launch key. Open crewroom with: npx crewroom open' };
+  try {
+    const res = await fetch(path, { method: 'POST', headers: { ...UI_HEADERS, 'x-crewroom-key': key, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const out = await res.json().catch(() => ({}));
+    if (res.status === 403) return { ok: false, error: "Refused. This tab's launch key is old: open crewroom again with npx crewroom open." };
+    return res.ok ? { ok: true, data: out } : { ok: false, error: out.error ?? `Failed (${res.status})` };
+  } catch {
+    return { ok: false, error: 'crewroom is not answering.' };
+  }
+}
+const runs = () => data.runs ?? { enabled: false, list: [], pending: [] };
+const runFor = (sessionId) => runs().list.find((r) => r.session === sessionId);
+const isRunning = (r) => !!r && (r.status === 'running' || r.status === 'stopping');
+const runStatusText = { running: 'Working', stopping: 'Stopping…', done: 'Finished', failed: 'Failed', stopped: 'Stopped' };
+function stopButton(r, text = 'Stop') {
+  return el('button', { type: 'button', class: 'danger', disabled: r.status === 'stopping', 'aria-label': `${text}: agent in ${short(r.folder)}`, onclick: async (e) => {
+    e.stopPropagation();
+    const res = await runApi(`/api/runs/${r.id}/stop`);
+    $('announce').textContent = res.ok ? `Stopping the agent in ${short(r.folder)}.` : res.error;
+    refresh();
+  } }, text);
+}
+
 // ---------- helpers ----------
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
@@ -130,6 +164,20 @@ function renderBoard() {
   );
 }
 
+// Agents started from crewroom, with Stop, above the sessions.
+function renderRuns() {
+  const r = runs();
+  $('start-open').hidden = !r.enabled;
+  $('stop-all').hidden = !r.list.some(isRunning);
+  const modeText = { settings: 'your settings', plan: 'plan only', acceptEdits: 'accept edits' };
+  $('runs-list').replaceChildren(...(r.list.length ? [el('h3', {}, 'Started from crewroom'), ...r.list.slice().reverse().map((x) =>
+    el('div', { class: 'run-item' },
+      el('div', {}, el('span', { class: `pill ${isRunning(x) ? 'working' : x.status === 'failed' ? 'waiting' : 'idle'}` }, runStatusText[x.status] ?? x.status), ' ', short(x.folder),
+        el('span', { class: 'muted' }, ` · ${modeText[x.mode] ?? x.mode} · ${x.model === 'default' ? 'default model' : x.model} · started ${fmtAgo(x.started)}${x.costUsd != null ? ` · ≈${fmtUsd(x.costUsd)}` : ''}`)),
+      x.error ? el('div', { class: 'bad' }, x.error) : null,
+      el('div', { class: 'actions' }, isRunning(x) ? stopButton(x) : null, el('button', { type: 'button', onclick: () => select(x.session, 'lead') }, 'Show timeline'))))] : []));
+}
+
 function boardRow(s) {
   const working = s.agents.filter((a) => a.status === 'working').length;
   const open = () => select(s.id, 'lead');
@@ -141,7 +189,7 @@ function boardRow(s) {
       onkeydown: (e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), open()),
     },
     el('td', {}, el('span', { class: `pill ${s.status}` }, statusText[s.status])),
-    el('td', {}, el('div', {}, label(s), toolBadge(s)), s.needs ? el('div', { class: 'warn' }, `${needsLabel(s.needs)}: ${s.needs.text ?? ''}`) : null,
+    el('td', {}, el('div', {}, label(s), toolBadge(s), runFor(s.id) ? el('span', { class: 'badge' }, 'started from crewroom') : null), s.needs ? el('div', { class: 'warn' }, `${needsLabel(s.needs)}: ${s.needs.text ?? ''}`) : null,
       s.tests ? el('div', { class: s.tests.failed ? 'bad' : 'muted' }, `Tests: ${s.tests.passed} passed, ${s.tests.failed} failed`) : null,
       signalBadges(s).length ? el('div', { class: 'signals' }, ...signalBadges(s)) : null),
     el('td', {}, s.branch ?? ''),
@@ -155,10 +203,37 @@ function boardRow(s) {
 }
 
 // ---------- inbox ----------
+function pendingItem(p) {
+  const answer = (behavior) => async (e) => {
+    for (const b of e.currentTarget.parentElement.querySelectorAll('button')) b.disabled = true;
+    const res = await runApi(`/api/permissions/${p.id}`, { behavior });
+    $('announce').textContent = res.ok ? (behavior === 'allow' ? 'Allowed once.' : 'Denied.') : res.error;
+    refresh();
+  };
+  return el('div', { class: 'inbox-item' },
+    el('div', {}, el('strong', { class: 'warn' }, 'Permission'), ` · ${short(p.folder)} `, el('span', { class: 'badge' }, 'started from crewroom'), el('span', { class: 'muted' }, ` · ${fmtAgo(p.since)}`)),
+    el('div', {}, `${p.tool}${p.detail ? `: ${p.detail}` : ''}`),
+    el('div', { class: 'muted' }, 'No answer in 10 minutes means no.'),
+    el('div', { class: 'actions' },
+      el('button', { type: 'button', onclick: answer('allow') }, 'Allow once'),
+      el('button', { type: 'button', class: 'danger', onclick: answer('deny') }, 'Deny'),
+      el('button', { type: 'button', onclick: () => select(p.session, 'lead') }, 'Show timeline')));
+}
+
 function renderInbox() {
-  const items = data.sessions.filter((s) => s.needs).sort((a, b) => a.needs.ts.localeCompare(b.needs.ts));
-  $('inbox-count').textContent = items.length ? `(${items.length})` : '';
-  document.title = items.length ? `(${items.length}) crewroom` : 'crewroom';
+  const pending = runs().pending ?? [];
+  const waitingRun = new Set(pending.map((p) => p.session));
+  // A run's prompt is answered from its own item, not with a resume command.
+  const items = data.sessions.filter((s) => s.needs && !waitingRun.has(s.id)).sort((a, b) => a.needs.ts.localeCompare(b.needs.ts));
+  const count = items.length + pending.length;
+  $('inbox-count').textContent = count ? `(${count})` : '';
+  document.title = count ? `(${count}) crewroom` : 'crewroom';
+  for (const p of pending) {
+    if (!announced.has(p.id)) {
+      announced.add(p.id);
+      $('announce').textContent = `An agent started from crewroom asks to use ${p.tool}${p.detail ? `: ${p.detail}` : ''}`;
+    }
+  }
   $('hooks-notice').replaceChildren(
     data.hooks.installed ? '' : el('div', { class: 'notice' },
       el('div', {}, 'Permission prompts only show here once crewroom\'s hooks are installed. Questions Claude asks still appear without them. Add them one of two ways:'),
@@ -166,11 +241,11 @@ function renderInbox() {
       el('div', {}, 'Or in a terminal: ', el('code', {}, 'npx crewroom hooks install'))),
   );
   renderWorth();
-  if (!items.length) {
+  if (!items.length && !pending.length) {
     $('inbox-list').replaceChildren(el('p', { class: 'muted' }, 'Nothing needs you right now.'));
     return;
   }
-  $('inbox-list').replaceChildren(...items.map((s) => {
+  $('inbox-list').replaceChildren(...pending.map(pendingItem), ...items.map((s) => {
     const resume = resumeCommand(s);
     return el('div', { class: 'inbox-item' },
       el('div', {}, el('strong', { class: 'warn' }, needsLabel(s.needs)), ` · ${label(s)} `, toolBadge(s), el('span', { class: 'muted' }, ` · ${fmtAgo(s.needs.ts)}`)),
@@ -376,7 +451,8 @@ function renderOffice() {
       onclick: () => select(w.sessionId, w.workerId),
       onfocus: () => office.setFocus(w.key), onblur: () => office.setFocus(null),
     }, w.isLead ? `Lead · ${w.title}${w.tool && data.adapters.length > 1 ? ` (${w.tool})` : ''}` : w.role), ' ', el('span', { class: `pill ${w.status}` }, statusText[w.status] ?? w.status),
-    ...(w.notes ?? []).map((n) => el('span', { class: 'badge warn' }, n)));
+    ...(w.notes ?? []).map((n) => el('span', { class: 'badge warn' }, n)),
+    ...(w.isLead && runFor(w.sessionId) ? present(el('span', { class: 'badge' }, 'started from crewroom'), isRunning(runFor(w.sessionId)) ? stopButton(runFor(w.sessionId)) : null) : []));
   $('office-list').replaceChildren(
     ...(rooms.length ? [] : [el('p', { class: 'muted' }, 'No active projects.')]),
     ...shown.map((r) => el('div', { class: 'room' },
@@ -409,7 +485,8 @@ async function loadTimeline() {
   const { sessionId, workerId } = selected;
   const s = data.sessions.find((x) => x.id === sessionId);
   const w = workerId === 'lead' ? null : s?.agents.find((a) => a.id === workerId);
-  $('tl-who').textContent = s ? `${w ? w.type ?? 'sub-agent' : 'Lead'} · ${label(s)}` : '';
+  $('tl-who').textContent = s ? `${w ? w.type ?? 'sub-agent' : 'Lead'} · ${label(s)}` : runFor(sessionId) ? `Agent in ${short(runFor(sessionId).folder)}` : '';
+  renderRunPanel(sessionId);
   const f = $('tl-filter').value;
   renderOverlap(sessionId, workerId);
   if (f === 'outcomes') return renderOutcomes(sessionId);
@@ -461,6 +538,33 @@ async function loadTimeline() {
     else what = e.kind;
     return el('li', {}, el('time', { datetime: e.ts }, new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })), el('span', { class: cls }, what));
   }));
+}
+
+// The run's header in the Timeline: status, spend, limits, Stop, and the follow-up box once its turn is over.
+function renderRunPanel(sessionId) {
+  const r = runFor(sessionId);
+  if (!r) return $('tl-run').replaceChildren();
+  const lim = runs().limits;
+  const parts = [el('div', {}, el('span', { class: `pill ${isRunning(r) ? 'working' : 'idle'}` }, runStatusText[r.status] ?? r.status), ' Started from crewroom',
+    el('span', { class: 'muted' }, `${r.costUsd != null ? ` · ≈${fmtUsd(r.costUsd)} so far` : ''}${lim ? ` · limits per turn: $${lim.maxBudgetUsd}, ${lim.maxTurns} steps` : ''}`))];
+  if (r.denied) parts.push(el('div', { class: 'muted' }, `${r.denied} permission request(s) denied.`));
+  if (r.error) parts.push(el('div', { class: 'bad' }, r.error));
+  if (isRunning(r)) parts.push(el('div', { class: 'actions' }, stopButton(r)));
+  else if (r.canFollowUp && runs().enabled) {
+    const box = el('textarea', { rows: '3', maxlength: '20000', 'aria-label': 'Follow-up for this agent' });
+    const err = el('p', { class: 'bad', role: 'alert' });
+    const send = el('button', { type: 'button', onclick: async () => {
+      if (!box.value.trim()) return (err.textContent = 'Write a follow-up.');
+      send.disabled = true;
+      const res = await runApi(`/api/runs/${r.id}/followup`, { prompt: box.value });
+      send.disabled = false;
+      if (!res.ok) return (err.textContent = res.error);
+      box.value = '';
+      refresh();
+    } }, 'Send follow-up');
+    parts.push(el('label', {}, 'Send a follow-up ', box), el('div', { class: 'actions' }, send), err);
+  }
+  $('tl-run').replaceChildren(el('div', { class: 'run-item' }, ...parts));
 }
 
 const clock = (ts) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
@@ -516,6 +620,7 @@ async function pollImport() {
 
 // ---------- data ----------
 function render() {
+  renderRuns();
   renderBoard();
   renderInbox();
   renderOffice();
@@ -542,3 +647,49 @@ $('active-only').addEventListener('change', renderBoard);
 refresh();
 pollImport();
 setInterval(refresh, 10_000); // keeps "x ago" and working/idle fresh
+
+// ---------- phase 5: start form, stop all, actions ----------
+$('start-open').addEventListener('click', async () => {
+  $('start-error').textContent = '';
+  const r = await (await fetch('/api/runs')).json();
+  const folders = r.folders ?? [];
+  $('start-folder').replaceChildren(...folders.map((f) => el('option', { value: f }, `${short(f)}  (${f})`)));
+  $('start-limits').textContent = r.limits ? `Limits: $${r.limits.maxBudgetUsd} and ${r.limits.maxTurns} steps per turn, ${r.limits.maxConcurrent} agents at once, $${r.limits.dailyUsd} a day. Estimates at API prices; on a subscription this is not your bill. Agents use your own login.` : '';
+  $('start-mode-note').textContent = 'crewroom never uses bypass or auto mode. If your settings default to one of them, Manual is used instead.';
+  if (!folders.length) $('start-error').textContent = 'No project folders yet: use Claude Code in a folder first.';
+  $('start-dlg').showModal();
+  $('start-prompt').focus();
+});
+$('start-cancel').addEventListener('click', () => $('start-dlg').close());
+$('start-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const prompt = $('start-prompt').value;
+  if (!prompt.trim()) return ($('start-error').textContent = 'Write a prompt.');
+  $('start-go').disabled = true;
+  const res = await runApi('/api/runs', { folder: $('start-folder').value, prompt, mode: document.querySelector('input[name=start-mode]:checked').value, model: $('start-model').value });
+  $('start-go').disabled = false;
+  if (!res.ok) return ($('start-error').textContent = res.error);
+  $('start-prompt').value = '';
+  $('start-dlg').close();
+  $('announce').textContent = `Started an agent in ${short(res.data.folder)}.`;
+  await refresh();
+  select(res.data.session, 'lead');
+});
+$('stop-all').addEventListener('click', async () => {
+  const res = await runApi('/api/runs/stop-all');
+  $('announce').textContent = res.ok ? `Stopping ${res.data.stopped} agent(s).` : res.error;
+  refresh();
+});
+$('actions-open').addEventListener('click', async () => {
+  const r = runs();
+  $('runs-note').textContent = r.enabled ? `Starting agents is on (Claude Code ${r.version ?? ''}). Turn it off with: npx crewroom runs off` : r.reason ?? '';
+  const rows = await (await fetch('/api/actions?days=30')).json();
+  $('actions-body').replaceChildren(rows.length
+    ? el('table', {}, el('thead', {}, el('tr', {}, ...['When', 'Action', 'Result', 'Where'].map((h) => el('th', { scope: 'col' }, h)))),
+      el('tbody', {}, ...rows.map((a) => el('tr', {}, el('td', {}, el('time', { datetime: a.ts }, fmtAgo(a.ts))), el('td', {}, a.action),
+        el('td', {}, [a.result, a.tool && `${a.tool}${a.detail ? `: ${a.detail}` : ''}`, a.costUsd != null && `≈${fmtUsd(a.costUsd)}`].filter(Boolean).join(' · ')),
+        el('td', {}, a.folder ? short(a.folder) : '')))))
+    : el('p', { class: 'muted' }, 'crewroom took no actions in the last 30 days.'));
+  $('actions-dlg').showModal();
+});
+$('actions-close').addEventListener('click', () => $('actions-dlg').close());

@@ -52,6 +52,16 @@
   #office-list li { display: flex; gap: 8px; align-items: center; min-width: 0; }
   #office-list li .linklike { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .list-h { margin-top: 16px; }
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 16px; width: min(640px, 92vw); }
+  dialog::backdrop { background: rgba(0, 0, 0, .6); }
+  dialog label { display: block; margin: 8px 0; }
+  dialog select, dialog textarea { display: block; width: 100%; margin-top: 4px; }
+  textarea { font: inherit; color: var(--text); background: #0f1115; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; width: 100%; }
+  fieldset { border: 1px solid var(--line); border-radius: 6px; margin: 8px 0; } fieldset label { margin: 4px 0; }
+  .small { font-size: 12px; margin: 2px 0; }
+  .actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; align-items: center; }
+  button.danger { border-color: #7a2e2e; color: #ffb3b3; }
+  .run-item { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-bottom: 8px; }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>
 </head>
@@ -68,6 +78,8 @@
   <span id="watching" class="muted"></span>
   <button id="import" type="button">Import all history</button>
   <span id="import-status" class="muted" role="status"></span>
+  <button id="stop-all" type="button" class="danger" hidden>Stop all agents</button>
+  <button id="actions-open" type="button">Actions</button>
   <span id="conn" class="muted" role="status">connecting…</span>
 </header>
 <main>
@@ -76,7 +88,9 @@
       <div class="toolbar">
         <label><input type="checkbox" id="active-only" checked> Active only</label>
         <span id="board-summary" class="muted"></span>
+        <button id="start-open" type="button" hidden>Start agent</button>
       </div>
+      <div id="runs-list"></div>
       <div id="board-groups"></div>
     </section>
 
@@ -123,10 +137,41 @@
         <option value="hot">Files agents keep re-reading (this project)</option>
       </select></label>
     </div>
+    <div id="tl-run"></div>
     <div id="tl-extra"></div>
     <ol id="timeline" class="timeline" aria-live="off"></ol>
   </aside>
 </main>
+<dialog id="start-dlg" aria-labelledby="start-h">
+  <form id="start-form" method="dialog">
+    <h2 id="start-h">Start a Claude Code agent</h2>
+    <label>Project folder <select id="start-folder" required></select></label>
+    <p class="muted small">Only folders you have used Claude Code in.</p>
+    <label>Prompt <textarea id="start-prompt" rows="6" maxlength="20000" required></textarea></label>
+    <fieldset>
+      <legend>Permissions</legend>
+      <label><input type="radio" name="start-mode" value="settings" checked> Your settings</label>
+      <label><input type="radio" name="start-mode" value="plan"> Plan only (reads and planning, no edits)</label>
+      <label><input type="radio" name="start-mode" value="acceptEdits"> Accept edits (file edits and simple file commands in this folder run without asking)</label>
+      <p id="start-mode-note" class="muted small"></p>
+    </fieldset>
+    <label>Model <select id="start-model">
+      <option value="default">Your default</option><option value="sonnet">Sonnet</option><option value="opus">Opus</option><option value="haiku">Haiku</option>
+    </select></label>
+    <p id="start-limits" class="muted small"></p>
+    <p id="start-error" class="bad" role="alert"></p>
+    <div class="actions">
+      <button type="submit" id="start-go" value="go">Start</button>
+      <button type="button" id="start-cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="actions-dlg" aria-labelledby="actions-h">
+  <h2 id="actions-h">What crewroom did</h2>
+  <p id="runs-note" class="muted"></p>
+  <div id="actions-body"></div>
+  <div class="actions"><button type="button" id="actions-close">Close</button></div>
+</dialog>
 <div id="announce" class="sr-only" aria-live="polite"></div>
 <script type="module" src="/app.js"></script>
 </body>

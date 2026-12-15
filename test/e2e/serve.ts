@@ -114,6 +114,16 @@ writeFileSync(join(copilotSession, 'events.jsonl'), [
   { type: 'user.message', id: 'e1', timestamp: at(49), data: { content: 'Fix the navbar on mobile' } },
 ].map(line).join('\n') + '\n');
 
+// Phase 5: a real folder the owner used two hours ago (known, but not active), and starting
+// agents switched on with the fake CLI, so no test ever spends real tokens.
+export const DEMO_DIR = join(E2E_ROOT, 'work', 'demo');
+mkdirSync(DEMO_DIR, { recursive: true });
+session(DEMO_DIR, 's-demo', [
+  { ...base('s-demo', DEMO_DIR, at(7200)), type: 'user', uuid: 'd1', promptId: 'dp1', message: { content: 'Set up the demo' } },
+]);
+mkdirSync(E2E_HOME, { recursive: true });
+writeFileSync(join(E2E_HOME, 'config.json'), JSON.stringify({ runs: { enabled: true, claudePath: join(import.meta.dirname, '..', 'fixtures', 'fake-claude.mjs') } }));
+
 process.env.CLAUDE_CONFIG_DIR = claudeDir;
 process.env.CODEX_HOME = codexDir;
 process.env.COPILOT_HOME = copilotDir;

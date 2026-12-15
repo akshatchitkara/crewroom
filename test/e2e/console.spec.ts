@@ -283,3 +283,78 @@ for (const tab of ['Board', 'Inbox', 'Cost', 'Office']) {
     expect(results.violations.map((v) => `${v.id}: ${v.nodes.length}`)).toEqual([]);
   });
 }
+
+// ---------- phase 5: starting agents (fake CLI; no real tokens) ----------
+const launchKey = () => readFileSync(join(HOME, 'launch-key'), 'utf8').trim();
+
+test('phase 5: without the launch key the page cannot start an agent, and pages refuse framing', async ({ page, request }) => {
+  const res = await request.post('/api/runs', { headers: { 'x-crewroom-ui': '1' }, data: { folder: '/tmp', prompt: 'x', mode: 'settings', model: 'default' } });
+  expect(res.status()).toBe(403);
+  const html = await request.get('/');
+  expect(html.headers()['content-security-policy']).toBe("frame-ancestors 'none'");
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Start agent' })).toBeVisible(); // on in this test home
+});
+
+test('phase 5: start an agent, allow once and deny from the Inbox, follow up, stop all, see the actions', async ({ page }) => {
+  await page.goto(`/#key=${launchKey()}`);
+  await expect(page).toHaveURL(/\/$/); // the key leaves the address bar
+  await page.getByRole('button', { name: 'Start agent' }).click();
+  const dlg = page.getByRole('dialog', { name: 'Start a Claude Code agent' });
+  await expect(dlg.getByRole('combobox', { name: 'Project folder' })).toContainText('work/demo');
+  await expect(dlg).toContainText('never uses bypass or auto mode');
+  await dlg.getByRole('textbox', { name: 'Prompt' }).fill('ASK to deploy, please');
+  await dlg.getByRole('radio', { name: /Plan only/ }).check();
+  await dlg.getByRole('button', { name: 'Start' }).click();
+  await expect(dlg).toBeHidden();
+
+  // The permission prompt arrives in Needs you, with the command head only.
+  await page.getByRole('tab', { name: /Inbox/ }).click();
+  const item = page.locator('#inbox-list .inbox-item', { hasText: 'started from crewroom' });
+  await expect(item).toContainText('Bash: npm run deploy');
+  await expect(item).not.toContainText('SECRET');
+  await item.getByRole('button', { name: 'Allow once' }).click();
+  await expect(item).toHaveCount(0);
+
+  // The run shows on the Board, finished; the Timeline offers a follow-up.
+  await page.getByRole('tab', { name: 'Board' }).click();
+  const run = page.locator('#runs-list .run-item').first();
+  await expect(run).toContainText('Finished');
+  await expect(run).toContainText('plan only');
+  await run.getByRole('button', { name: 'Show timeline' }).click();
+  await expect(page.locator('#tl-run')).toContainText('Started from crewroom');
+  await page.getByRole('textbox', { name: 'Follow-up for this agent' }).fill('ASK once more');
+  await page.getByRole('button', { name: 'Send follow-up' }).click();
+  await page.getByRole('tab', { name: /Inbox/ }).click();
+  await item.getByRole('button', { name: 'Deny' }).click();
+  await expect(item).toHaveCount(0);
+
+  // A long run: Stop all from the header.
+  await page.getByRole('tab', { name: 'Board' }).click();
+  await page.getByRole('button', { name: 'Start agent' }).click();
+  await dlg.getByRole('textbox', { name: 'Prompt' }).fill('LONG job');
+  await dlg.getByRole('button', { name: 'Start' }).click();
+  await expect(page.locator('#runs-list .run-item').first()).toContainText('Working');
+  await expect(page.getByRole('button', { name: 'Stop: agent in work/demo' }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Stop all agents' }).click();
+  await expect(page.locator('#runs-list .run-item').first()).toContainText(/Stopped|Finished/, { timeout: 15_000 });
+  await expect(page.getByRole('button', { name: 'Stop all agents' })).toBeHidden();
+
+  // Every action is in the list; no prompt text.
+  await page.getByRole('button', { name: 'Actions' }).click();
+  const actions = page.getByRole('dialog', { name: 'What crewroom did' });
+  for (const a of ['run.start', 'permission.allow', 'run.followup', 'permission.deny', 'run.stop_all', 'run.exit']) await expect(actions).toContainText(a);
+  await expect(actions).not.toContainText('to deploy, please');
+  const axe = await new AxeBuilder({ page }).include('#actions-dlg').analyze();
+  expect(axe.violations).toEqual([]);
+  await actions.getByRole('button', { name: 'Close' }).click();
+});
+
+test('phase 5: the start form has no accessibility violations', async ({ page }) => {
+  await page.goto(`/#key=${launchKey()}`);
+  await page.getByRole('button', { name: 'Start agent' }).click();
+  await expect(page.getByRole('dialog', { name: 'Start a Claude Code agent' })).toBeVisible();
+  const axe = await new AxeBuilder({ page }).include('#start-dlg').analyze();
+  expect(axe.violations).toEqual([]);
+  await page.keyboard.press('Escape');
+});

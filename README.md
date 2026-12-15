@@ -4,7 +4,7 @@ A local console that shows what Claude Code and its sub-agents are doing, and Co
 
 ![The office: one room per project, each agent at a desk](docs/images/office.png)
 
-> Status: early (0.2). Read-only: it never starts, stops or changes an agent. Nothing leaves your machine.
+> Status: early. Read-only unless you turn on [starting agents](#starting-agents-opt-in). Nothing leaves your machine.
 
 ## Start
 
@@ -108,6 +108,32 @@ crewroom points at places where agents spend tokens for nothing, across every se
 
 To spot repeats, crewroom keeps each Bash command's program and subcommand (e.g. `npm run test`) and a keyed hash of it that only matches on this machine. The command itself is never stored.
 
+## Starting agents (opt-in)
+
+crewroom can also start Claude Code agents for you, answer their permission prompts and stop them. This is **off** until you turn it on:
+
+```sh
+npx crewroom runs on        # shows the change, asks, keeps a backup
+npx crewroom runs off       # turns it off and stops running agents
+npx crewroom runs limits --budget 2 --daily 10   # change the limits
+npx crewroom runs stop-all  # stop every agent crewroom started
+npx crewroom audit          # what crewroom itself did
+npx crewroom open           # reopen the page with its launch key
+```
+
+Then the Board has a **Start agent** button. You pick a folder (only ones you've already used Claude Code in), write a prompt, and choose **Your settings**, **Plan only** or **Accept edits**.
+
+What it runs: your own `claude -p` in that folder, with your own settings, CLAUDE.md, hooks and login. The prompt goes on stdin, not the command line. Started agents show up as normal sessions, labelled "started from crewroom", and count towards your usage or bill.
+
+What it never does:
+- It never passes bypass or auto mode, `--allowedTools`, `--add-dir`, `--bare`, `--mcp-config` or a system prompt. If your settings default to bypass or auto, it uses Manual instead.
+- It never adds allow rules or offers "always allow". Permission prompts from its agents appear in the Inbox with **Allow once** and **Deny**, and no answer in 10 minutes means no.
+- It never resumes a session that may still be open elsewhere: follow-ups are offered only after the agent's turn has ended.
+
+Limits (change them with `runs limits`): 2 agents at once, $5 and 100 steps per turn, $20 a day. These are estimates at API prices. **Stop** sends Ctrl-C, then stops the process after 10 s and kills it after 20 s. **Stop all** is in the header. Closing crewroom stops its agents too.
+
+Every action (start, follow-up, stop, allow, deny, timeout, turning it on or off, and the other CLI writes) is kept in an audit log for a year. The log keeps a prompt's length and a keyed hash, never its text. You can see it under **Actions** in the header or with `npx crewroom audit`. Needs Claude Code 2.1.302 or newer.
+
 ## Privacy
 
 - Listens on 127.0.0.1 only. Requests with any other Host header are rejected, and hook posts need a token kept in a 0600 file.
@@ -116,7 +142,8 @@ To spot repeats, crewroom keeps each Bash command's program and subcommand (e.g.
 - Data lives in `~/.crewroom/` (database mode 0600). Events older than 90 days are removed.
 - From `system` records it reads only compaction sizes and Stop-hook times (the hook script's file name, never its command line).
 - Bash commands are kept as program and subcommand plus a keyed hash (key in `~/.crewroom/fingerprint-key`, mode 0600), never in full.
-- The only files crewroom changes are the ones you approve on the command line: hook settings, allow rules, and a sub-agent's `model:` line, each with a backup.
+- The only files crewroom changes are the ones you approve on the command line: hook settings, allow rules, a sub-agent's `model:` line and `~/.crewroom/config.json`, each with a backup.
+- With starting agents on, run actions from the page need a launch key. It comes in the link's `#fragment`, so it is never sent in a request line or logged, and it changes on every start. Pages refuse to be shown in a frame. A run's permission hook uses its own token.
 - No telemetry.
 
 ## Development

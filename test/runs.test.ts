@@ -112,8 +112,13 @@ test('start: refused without the launch key, header or own Origin; refused for u
   assert.equal((await t.post('/api/runs', ok, { 'x-crewroom-key': t.key })).status, 403);
   assert.equal((await t.post('/api/runs', ok, { 'x-crewroom-ui': '1', 'x-crewroom-key': t.key, origin: 'http://evil.example' })).status, 403);
   assert.equal((await t.post('/api/runs', ok, { 'x-crewroom-ui': '1', 'x-crewroom-key': 'x'.repeat(48) })).status, 403);
-  symlinkSync(t.other, join(t.root, 'link'));
-  for (const bad of [{ folder: t.other }, { folder: join(t.project, '..', 'other') }, { folder: join(t.root, 'link') }, { mode: 'bypassPermissions' }, { model: 'gpt' }, { prompt: 'x'.repeat(20_001) }, { prompt: '' }]) {
+  let linked = true;
+  try {
+    symlinkSync(t.other, join(t.root, 'link'), 'dir');
+  } catch {
+    linked = false; // Windows without the right to make links
+  }
+  for (const bad of [{ folder: t.other }, { folder: join(t.project, '..', 'other') }, ...(linked ? [{ folder: join(t.root, 'link') }] : []), { mode: 'bypassPermissions' }, { model: 'gpt' }, { prompt: 'x'.repeat(20_001) }, { prompt: '' }]) {
     const r = await t.post('/api/runs', { ...ok, ...bad });
     assert.equal(r.status, 400, JSON.stringify(bad));
   }
@@ -200,6 +205,11 @@ test('stop: SIGINT first, then SIGTERM, then kill; follow-up only after exit', a
   await new Promise((res) => setTimeout(res, 150)); // let it install its handlers
   assert.equal((await t.post(`/api/runs/${r.id}/followup`, { prompt: 'more' })).status, 409);
   assert.equal((await t.post(`/api/runs/${r.id}/stop`, {})).status, 200);
+  if (process.platform === 'win32') {
+    // Windows has no catchable SIGINT for a child: the first signal ends it.
+    await t.until(async () => (await t.runs()).list[0].status === 'stopped');
+    return t.app.close();
+  }
   await new Promise((res) => setTimeout(res, 200));
   assert.equal((await t.runs()).list[0].status, 'stopping'); // ignores SIGINT
   advance(10_000);

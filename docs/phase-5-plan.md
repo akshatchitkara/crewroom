@@ -4,6 +4,13 @@ Status: **approved** by the owner on 15 Dec 2026, with D1 to D11 as recommended.
 
 The original constraints still hold: local only, no new cloud services, never show secrets or `.env` contents. Starting agents was always meant to be "a later, opt-in phase". This is that phase, and it stays **off unless the owner turns it on**.
 
+Part A (sections 1 to 10) is built. Deviations, found while building against Claude Code 2.1.346:
+- The CLI's mode is called `manual`, not `default`, so the bypass and auto fallback passes `--permission-mode manual`.
+- `--max-turns` works but is not listed in `claude --help`.
+- A run is finished on the process's `close` event, not `exit`, because exit can fire before the last output line (the result, with its cost) has been read.
+- The Office text list gets the Stop button; the drawing does not.
+- The README section from section 13 was written with Part A.
+
 ## Goal
 
 From the crewroom page you can start a Claude Code session in a project folder, send it a follow-up, answer its permission prompts, and stop it. crewroom does this by running **your own `claude` command**, with your own settings and login. It never widens what an agent may do, and every action it takes is written to an audit log. A started agent is an ordinary session, so the Board, Timeline, Inbox, Cost and Office show it exactly as they show any other.
@@ -66,7 +73,7 @@ Note from the build machine: `claude` is not on the PATH here (the VS Code exten
   - **Your settings** (the default): crewroom passes no mode, so your own `defaultMode` applies; with none, `-p` starts in Manual.
   - **Plan only:** `--permission-mode plan`. Reads and planning, no edits.
   - **Accept edits:** `--permission-mode acceptEdits`, labelled "file edits and simple file commands in this folder run without asking".
-- **Never bypass.** If your settings set `defaultMode` to `bypassPermissions` or `auto`, "Your settings" passes `--permission-mode default` instead, and the form says why. crewroom already reads these settings files for its hook checks.
+- **Never bypass.** If your settings set `defaultMode` to `bypassPermissions` or `auto`, "Your settings" passes `--permission-mode manual` instead, and the form says why. crewroom already reads these settings files for its hook checks.
 - `dontAsk` is not offered: it would deny everything that prompts, which the Deny button already covers.
 
 ### 6. Limits and the stop button (needs D11)
@@ -145,7 +152,7 @@ Note from the build machine: `claude` is not on the PATH here (the VS Code exten
 ## Acceptance criteria
 1. A fresh install shows no way to start an agent. `crewroom runs on` shows the change, asks, backs up, and after a restart the Start button appears. `runs off` and `CREWROOM_NO_RUNS=1` each remove it and stop any runs.
 2. Starting a run in a known folder runs the fake CLI with exactly the expected arguments, the prompt on stdin, and the new session appears on the Board and in the Office within 2 seconds of its first transcript line, labelled "started from crewroom".
-3. For every combination of form inputs, the argument list never contains a bypass, auto, allow-tools, add-dir, bare, MCP-config or system-prompt flag. With `defaultMode: bypassPermissions` in settings, `--permission-mode default` is passed.
+3. For every combination of form inputs, the argument list never contains a bypass, auto, allow-tools, add-dir, bare, MCP-config or system-prompt flag. With `defaultMode: bypassPermissions` in settings, `--permission-mode manual` is passed.
 4. A permission prompt from a run shows in "Needs you". Allow once answers `allow` with no `updatedPermissions`; Deny answers `deny`; no answer for 10 minutes (fake clock) answers `deny`. A request with another run's token, or none, gets 401.
 5. A run endpoint called without the launch key, with a wrong Origin, without the UI header, or with a wrong Host is refused, and nothing is started. The page cannot be framed.
 6. A folder not in the known list, a path with `..` or a link out of the list, an unknown model or mode, or an over-long prompt is refused with 400.
