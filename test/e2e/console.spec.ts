@@ -95,7 +95,7 @@ test('office: a room per project, sprites, and a keyboard list that opens timeli
   await page.getByRole('tab', { name: 'Office' }).click();
   await expect(page.locator('#office-canvas')).toHaveAttribute('data-art', 'sprites');
   const list = page.locator('#office-list');
-  await expect(list.getByRole('heading')).toHaveText([/work\/shop/, /work\/blog/]);
+  await expect(list.getByRole('heading')).toHaveText([/work\/shop/, /work\/api/, /work\/blog/, /work\/web/]);
   await list.getByRole('button', { name: 'tester' }).focus();
   await page.keyboard.press('Enter');
   await expect(page.locator('#tl-who')).toContainText('tester · Checkout redesign');
@@ -145,6 +145,40 @@ test('the same hook sent twice (plugin and settings both installed) counts once'
   await page.getByRole('row', { name: /Blog post draft/ }).click();
   await expect(page.locator('#timeline').getByText('Needs you: Allow the twin test?')).toHaveCount(1);
   await hook(request, { session_id: 's-blog', hook_event_name: 'UserPromptSubmit', prompt: 'ok', prompt_id: 'bp4' });
+});
+
+test('Codex and Copilot sessions show with their tool, needs-you items and resume commands', async ({ page, request }) => {
+  await page.goto('/');
+  await expect(page.locator('#watching')).toHaveText('Watching: Claude Code, Codex CLI (experimental), Copilot CLI (experimental)');
+  const api = page.getByRole('row', { name: /work\/api/ });
+  await expect(api).toContainText('Codex CLI · experimental');
+  const web = page.getByRole('row', { name: /work\/web/ });
+  await expect(web).toContainText('Copilot CLI · experimental');
+  await expect(page.getByRole('row', { name: /Checkout redesign/ })).toContainText('Claude Code');
+
+  const post = async (path: string, payload: object) => {
+    const res = await request.post(path, { headers: { 'x-crewroom-token': token() }, data: payload });
+    expect(res.status()).toBe(204);
+  };
+  await post('/api/hook/codex', { session_id: 'cx-api', hook_event_name: 'PermissionRequest', cwd: '/work/api', tool_name: 'Bash', tool_input: { command: 'git push', description: 'Push the branch' } });
+  await post('/api/hook/copilot/permissionRequest', { sessionId: 'cp-web', cwd: '/work/web', toolName: 'bash' });
+  await page.getByRole('tab', { name: /Inbox/ }).click();
+  const list = page.locator('#inbox-list');
+  const cx = list.locator('.inbox-item', { hasText: 'Allow Bash: Push the branch?' });
+  const cp = list.locator('.inbox-item', { hasText: 'Allow bash?' });
+  await expect(cx).toContainText('Codex CLI · experimental');
+  await expect(cx.getByRole('button', { name: 'Copy resume command' })).toHaveAttribute('data-command', 'codex resume cx-api');
+  await expect(cp.getByRole('button', { name: 'Copy resume command' })).toHaveAttribute('data-command', 'copilot --resume=cp-web');
+
+  // An unknown tool is refused, and so is a tool hook without the token.
+  expect((await request.post('/api/hook/nope', { headers: { 'x-crewroom-token': token() }, data: {} })).status()).toBe(404);
+  expect((await request.post('/api/hook/codex', { data: {} })).status()).toBe(401);
+
+  // Answering clears them: Codex starts a new turn, Copilot ends the session.
+  await post('/api/hook/codex', { session_id: 'cx-api', hook_event_name: 'SessionEnd', reason: 'exit' });
+  await post('/api/hook/copilot/sessionEnd', { sessionId: 'cp-web', reason: 'complete' });
+  await expect(cx).toHaveCount(0);
+  await expect(cp).toHaveCount(0);
 });
 
 for (const tab of ['Board', 'Inbox', 'Cost', 'Office']) {

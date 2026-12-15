@@ -35,6 +35,13 @@ const fmtAgo = (ts) => {
   return s < 60 ? `${Math.round(s)}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : s < 86400 ? `${Math.round(s / 3600)}h ago` : `${Math.round(s / 86400)}d ago`;
 };
 const isActive = (s) => s.status === 'working' || s.status === 'waiting' || Date.now() - Date.parse(s.lastTs) < 3_600_000;
+const toolOf = (s) => data.adapters?.find((a) => a.runtime === s.runtime);
+const toolBadge = (s) => {
+  const a = toolOf(s);
+  if (!a || (data.adapters.length === 1 && !a.experimental)) return null; // only Claude Code: no label needed
+  return el('span', { class: 'badge', title: a.experimental ? `${a.label} support is experimental` : a.label }, a.experimental ? `${a.label} · experimental` : a.label);
+};
+const resumeCommand = (s) => (toolOf(s)?.resume ?? 'claude --resume {id}').replace('{id}', s.id);
 const needsLabel = (n) => (n.type === 'question' ? 'Question' : n.type === 'idle' ? 'Waiting for you' : 'Permission');
 
 // ---------- tabs ----------
@@ -100,7 +107,7 @@ function boardRow(s) {
       onkeydown: (e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), open()),
     },
     el('td', {}, el('span', { class: `pill ${s.status}` }, statusText[s.status])),
-    el('td', {}, el('div', {}, label(s)), s.needs ? el('div', { class: 'warn' }, `${needsLabel(s.needs)}: ${s.needs.text ?? ''}`) : null,
+    el('td', {}, el('div', {}, label(s), toolBadge(s)), s.needs ? el('div', { class: 'warn' }, `${needsLabel(s.needs)}: ${s.needs.text ?? ''}`) : null,
       s.tests ? el('div', { class: s.tests.failed ? 'bad' : 'muted' }, `Tests: ${s.tests.passed} passed, ${s.tests.failed} failed`) : null),
     el('td', {}, s.branch ?? ''),
     el('td', {}, (s.model ?? '').replace(/^claude-/, '')),
@@ -127,13 +134,13 @@ function renderInbox() {
     return;
   }
   $('inbox-list').replaceChildren(...items.map((s) => {
-    const resume = `claude --resume ${s.id}`;
+    const resume = resumeCommand(s);
     return el('div', { class: 'inbox-item' },
-      el('div', {}, el('strong', { class: 'warn' }, needsLabel(s.needs)), ` · ${label(s)} `, el('span', { class: 'muted' }, `· ${fmtAgo(s.needs.ts)}`)),
+      el('div', {}, el('strong', { class: 'warn' }, needsLabel(s.needs)), ` · ${label(s)} `, toolBadge(s), el('span', { class: 'muted' }, ` · ${fmtAgo(s.needs.ts)}`)),
       s.needs.text ? el('div', {}, s.needs.text) : null,
       el('div', { class: 'muted' }, s.project ?? ''),
       el('div', { class: 'actions' },
-        el('button', { type: 'button', onclick: (e) => copy(resume, e.currentTarget) }, 'Copy resume command'),
+        el('button', { type: 'button', 'data-command': resume, onclick: (e) => copy(resume, e.currentTarget) }, 'Copy resume command'),
         s.project ? el('a', { href: `vscode://file${encodeURI(s.project.startsWith('/') ? s.project : '/' + s.project)}` }, 'Open folder in VS Code') : null,
         el('button', { type: 'button', onclick: () => select(s.id, 'lead') }, 'Show timeline'),
       ),
@@ -196,7 +203,7 @@ function officeRooms() {
     if (!rooms.has(name)) rooms.set(name, { name, project: s.project, spendUsd: null, workers: [] });
     const r = rooms.get(name);
     if (s.costUsd != null) r.spendUsd = (r.spendUsd ?? 0) + s.costUsd;
-    r.workers.push({ key: `${s.id}:lead`, sessionId: s.id, workerId: 'lead', isLead: true, role: 'lead', status: s.leadStatus ?? s.status, lastTool: s.lead?.lastTool, tests: s.tests, title: label(s) });
+    r.workers.push({ key: `${s.id}:lead`, sessionId: s.id, workerId: 'lead', isLead: true, role: 'lead', tool: toolOf(s)?.label, status: s.leadStatus ?? s.status, lastTool: s.lead?.lastTool, tests: s.tests, title: label(s) });
     for (const a of s.agents) {
       if (a.status === 'ended') continue;
       r.workers.push({ key: `${s.id}:${a.id}`, sessionId: s.id, workerId: a.id, isLead: false, role: a.type ?? 'sub-agent', status: a.status, lastTool: a.lastTool, title: label(s) });
@@ -214,7 +221,7 @@ function renderOffice() {
       type: 'button', class: 'linklike', 'data-key': w.key,
       onclick: () => select(w.sessionId, w.workerId),
       onfocus: () => office.setFocus(w.key), onblur: () => office.setFocus(null),
-    }, w.isLead ? `Lead · ${w.title}` : w.role), ' ', el('span', { class: `pill ${w.status}` }, statusText[w.status] ?? w.status));
+    }, w.isLead ? `Lead · ${w.title}${w.tool && data.adapters.length > 1 ? ` (${w.tool})` : ''}` : w.role), ' ', el('span', { class: `pill ${w.status}` }, statusText[w.status] ?? w.status));
   $('office-list').replaceChildren(
     ...(rooms.length ? [] : [el('p', { class: 'muted' }, 'No active projects.')]),
     ...shown.map((r) => el('div', { class: 'room' },
@@ -300,6 +307,7 @@ function render() {
 
 async function refresh() {
   data = await (await fetch('/api/state')).json();
+  $('watching').textContent = data.adapters?.length > 1 || data.adapters?.some((a) => a.experimental) ? `Watching: ${data.adapters.map((a) => a.label + (a.experimental ? ' (experimental)' : '')).join(', ')}` : '';
   render();
 }
 

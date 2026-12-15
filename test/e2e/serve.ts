@@ -44,8 +44,33 @@ session('/work/blog', 's-blog', [
   { ...base('s-blog', '/work/blog', at(30)), type: 'user', uuid: 'b1', promptId: 'bp1', message: { content: 'Write the launch post' } },
 ]);
 
+// Codex CLI (experimental): one rollout file, as Codex writes it.
+const codexDir = join(E2E_ROOT, 'codex');
+const rolloutDir = join(codexDir, 'sessions', '2026', '12', '15');
+mkdirSync(rolloutDir, { recursive: true });
+writeFileSync(join(rolloutDir, 'rollout-2026-12-15T10-00-00-0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b.jsonl'), [
+  { timestamp: at(60), type: 'session_meta', payload: { id: 'cx-api', session_id: 'cx-api', cwd: '/work/api', cli_version: '0.200.0', git: { branch: 'main' } } },
+  { timestamp: at(59), type: 'turn_context', payload: { cwd: '/work/api', model: 'gpt-5.5' } },
+  { timestamp: at(58), type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Add rate limiting to the API' }] } },
+  { timestamp: at(57), type: 'response_item', payload: { type: 'function_call', name: 'shell', arguments: JSON.stringify({ command: ['bash', '-lc', 'npm test'] }), call_id: 'c1' } },
+].map(line).join('\n') + '\n');
+
+// GitHub Copilot CLI (experimental): one session folder.
+const copilotDir = join(E2E_ROOT, 'copilot');
+const copilotSession = join(copilotDir, 'session-state', 'cp-web');
+mkdirSync(copilotSession, { recursive: true });
+writeFileSync(join(copilotSession, 'workspace.yaml'), 'cwd: /work/web\nbranch: dev\n');
+writeFileSync(join(copilotSession, 'events.jsonl'), [
+  { type: 'session.start', id: 'e0', timestamp: at(50), data: { sessionId: 'cp-web' } },
+  { type: 'user.message', id: 'e1', timestamp: at(49), data: { content: 'Fix the navbar on mobile' } },
+].map(line).join('\n') + '\n');
+
 process.env.CLAUDE_CONFIG_DIR = claudeDir;
+process.env.CODEX_HOME = codexDir;
+process.env.COPILOT_HOME = copilotDir;
 const { startApp } = await import('../../src/app.ts');
 const { claudeCode } = await import('../../src/adapters/claude-code/index.ts');
-const app = await startApp({ port: E2E_PORT, home: E2E_HOME, backfillHours: 24, adapters: [claudeCode] });
+const { codex } = await import('../../src/adapters/codex/index.ts');
+const { copilot } = await import('../../src/adapters/copilot/index.ts');
+const app = await startApp({ port: E2E_PORT, home: E2E_HOME, backfillHours: 24, adapters: [claudeCode, codex, copilot] });
 console.log(`e2e server ${app.url}`);

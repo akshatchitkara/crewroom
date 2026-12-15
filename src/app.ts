@@ -155,8 +155,12 @@ export async function startApp(opts: AppOptions) {
       if (!hostOk(req)) return send(res, 421, { error: 'wrong host' });
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
 
-      if (req.method === 'POST' && url.pathname === '/api/hook') {
+      // /api/hook is Claude Code; /api/hook/<runtime>[/<event>] is any other tool.
+      const hookPath = url.pathname.match(/^\/api\/hook(?:\/([a-z0-9-]+)(?:\/([A-Za-z]+))?)?$/);
+      if (req.method === 'POST' && hookPath) {
         if (!tokenOk(req)) return send(res, 401, { error: 'bad token' });
+        const target = opts.adapters.find((a) => a.runtime === (hookPath[1] ?? 'claude-code'));
+        if (!target?.fromHook) return send(res, 404, { error: 'unknown tool' });
         const body = await readBody(req);
         if (body === undefined) return send(res, 413, { error: 'too large' });
         let payload: unknown;
@@ -165,7 +169,7 @@ export async function startApp(opts: AppOptions) {
         } catch {
           return send(res, 400, { error: 'not json' });
         }
-        if (!seenRecently(body)) for (const a of opts.adapters) for (const e of a.fromHook?.(payload) ?? []) emit(e);
+        if (!seenRecently(`${url.pathname}\n${body}`)) for (const e of target.fromHook(payload, hookPath[2])) emit(e);
         return send(res, 204, '');
       }
 
@@ -192,7 +196,7 @@ export async function startApp(opts: AppOptions) {
 
       switch (url.pathname) {
         case '/api/state':
-          return send(res, 200, { sessions: state.snapshot(), hooks: hooksInstalled(), adapters: opts.adapters.map((a) => ({ runtime: a.runtime, capabilities: a.capabilities })), retentionDays: RETENTION_DAYS });
+          return send(res, 200, { sessions: state.snapshot(), hooks: hooksInstalled(), adapters: opts.adapters.map((a) => ({ runtime: a.runtime, label: a.label, experimental: a.experimental, capabilities: a.capabilities, resume: a.resumeCommand('{id}') })), retentionDays: RETENTION_DAYS });
         case '/api/timeline': {
           const session = url.searchParams.get('session');
           if (!session) return send(res, 400, { error: 'session required' });

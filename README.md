@@ -43,6 +43,22 @@ How the hook works:
 
 Claude Code sends the permission notification only after a dialog has waited a few seconds. A prompt you answer straight away may not show up.
 
+## Codex CLI and Copilot CLI (experimental)
+
+crewroom also reads OpenAI Codex CLI and GitHub Copilot CLI sessions when it finds them (`~/.codex` or `CODEX_HOME`; `~/.copilot` or `COPILOT_HOME`). Their sessions get a tool label, and the Inbox copies the right resume command (`codex resume <id>`, `copilot --resume=<id>`).
+
+Both are **experimental**: their session files aren't officially documented, and the parsers were built from Codex's open-source code and from third-party notes, not checked against real sessions. If something looks wrong, run `npm run spike:report` (it prints record types and counts, never content) and open an issue with its output.
+
+Permission prompts need a hook here too. Each command shows the change, asks first and writes a backup:
+
+```sh
+npx crewroom hooks install --tool codex     # writes $CODEX_HOME/hooks.json; then trust it with /hooks in Codex
+npx crewroom hooks install --tool copilot   # writes ~/.copilot/hooks/crewroom.json (macOS and Linux only)
+npx crewroom hooks remove --tool codex      # or --tool copilot
+```
+
+Both show tokens but no dollar figure for now: Copilot is billed per request, and OpenAI prices aren't in crewroom's checked price table yet.
+
 ## What you see
 
 ![The board grouped by project, with the timeline of the selected session](docs/images/board.png)

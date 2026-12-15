@@ -71,3 +71,45 @@ for (const [v, b] of [...buckets].sort((a, b) => a[0].localeCompare(b[0], undefi
   console.log(`- sessions with cost-state ${b.withCost}; files with no project path ${b.missingProject}`);
   console.log(`- hooks: ${fmt(b.hookEvents)}\n`);
 }
+
+// Codex CLI and Copilot CLI (experimental): the same counts, per tool. Names and counts only.
+const { listFiles } = await import('../src/core/watch.ts');
+const { classifyRollout, codexSessions } = await import('../src/adapters/codex/index.ts');
+const { newCodexContext, parseCodexLine } = await import('../src/adapters/codex/parse.ts');
+const { classifyEvents, copilotHome } = await import('../src/adapters/copilot/index.ts');
+const { newCopilotContext, parseCopilotLine } = await import('../src/adapters/copilot/parse.ts');
+const { join } = await import('node:path');
+
+type Parsed = { status: string; type?: string; events: { kind: string }[] };
+async function other(label: string, files: { path: string; id: string }[], parser: (id: string) => (line: string) => Parsed) {
+  const t = { lines: 0, bad: 0, used: 0, ignored: 0, unknown: new Map<string, number>(), kinds: new Map<string, number>() };
+  for (const f of files) {
+    const parse = parser(f.id);
+    const rl = createInterface({ input: createReadStream(f.path, 'utf8'), crlfDelay: Infinity });
+    for await (const line of rl) {
+      if (!line.trim()) continue;
+      t.lines++;
+      const r = parse(line);
+      if (r.status === 'bad') t.bad++;
+      else if (r.status === 'used') t.used++;
+      else if (r.status === 'ignored') t.ignored++;
+      else bump(t.unknown, r.type ?? '(no type)');
+      for (const e of r.events) bump(t.kinds, e.kind);
+    }
+  }
+  console.log(`## ${label} (experimental)`);
+  if (!files.length) return console.log('- no session files found\n');
+  console.log(`- files ${files.length}; lines ${t.lines}; bad JSON ${t.bad}`);
+  console.log(`- records used ${t.used}, ignored ${t.ignored}, unknown: ${fmt(t.unknown)}`);
+  console.log(`- events: ${fmt(t.kinds)}\n`);
+}
+const codexRoot = codexSessions();
+await other('Codex CLI', (await listFiles(codexRoot, (p) => classifyRollout(codexRoot, p))).map((f) => ({ path: f.path, id: f.fallbackId })), (id) => {
+  const ctx = newCodexContext(id);
+  return (line) => parseCodexLine(line, ctx);
+});
+const copilotRoot = join(copilotHome(), 'session-state');
+await other('Copilot CLI', (await listFiles(copilotRoot, (p) => classifyEvents(copilotRoot, p))).map((f) => ({ path: f.path, id: f.sessionId })), (id) => {
+  const ctx = newCopilotContext(id);
+  return (line) => parseCopilotLine(line, ctx);
+});

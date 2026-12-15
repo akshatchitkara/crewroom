@@ -2,8 +2,8 @@
 // crewroom command line.
 //   crewroom [--port N] [--no-open]          start the console
 //   crewroom import                          read all history into the local database
-//   crewroom hooks install [--scope user|project] [--yes] [--port N]
-//   crewroom hooks remove  [--scope user|project] [--yes]
+//   crewroom hooks install [--tool claude|codex|copilot] [--scope user|project] [--yes] [--port N]
+//   crewroom hooks remove  [--tool claude|codex|copilot] [--scope user|project] [--yes]
 import { spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -11,8 +11,13 @@ import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { claudeCode } from './adapters/claude-code/index.ts';
+import { CODEX_HOOK_EVENTS } from './adapters/codex/hooks.ts';
+import { codex, codexHome } from './adapters/codex/index.ts';
+import { COPILOT_HOOK_EVENTS } from './adapters/copilot/hooks.ts';
+import { copilot, copilotHome } from './adapters/copilot/index.ts';
 import { startApp } from './app.ts';
-import { hasCrewroom, HOOK_EVENTS, hookCommand, PLUGIN_ID, pluginEnabled, withCrewroom, withoutCrewroom } from './hooks-install.ts';
+import { copilotHooksFile, hasCrewroom, HOOK_EVENTS, hookCommand, PLUGIN_ID, pluginEnabled, withCrewroom, withoutCrewroom } from './hooks-install.ts';
+import { rmSync } from 'node:fs';
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -21,6 +26,7 @@ const { values, positionals } = parseArgs({
     open: { type: 'boolean', default: true },
     'no-open': { type: 'boolean' },
     scope: { type: 'string', default: 'user' },
+    tool: { type: 'string', default: 'claude' },
     yes: { type: 'boolean', short: 'y' },
     help: { type: 'boolean', short: 'h' },
   },
@@ -29,7 +35,8 @@ const { values, positionals } = parseArgs({
 const HOME = process.env.CREWROOM_HOME ?? join(homedir(), '.crewroom');
 const PORT = Number(values.port ?? process.env.CREWROOM_PORT ?? 4870);
 const BACKFILL_HOURS = Number(process.env.CREWROOM_BACKFILL_HOURS ?? 24);
-const adapters = [claudeCode];
+// Claude Code is always watched; other tools only when their folder exists on this machine.
+const adapters = [claudeCode, codex, copilot].filter((a) => a.present());
 
 function usage(): never {
   console.log(`crewroom: see what your coding agents are doing
@@ -38,6 +45,8 @@ function usage(): never {
   crewroom import                                 read all history into the local database
   crewroom hooks install [--scope user|project]   add crewroom's hooks to Claude Code settings
   crewroom hooks remove  [--scope user|project]   take them out again
+  crewroom hooks install --tool codex             the same for Codex CLI (~/.codex/hooks.json); experimental
+  crewroom hooks install --tool copilot           the same for Copilot CLI (~/.copilot/hooks/crewroom.json); experimental
 
 Data lives in ${HOME}. Nothing leaves this machine.`);
   process.exit(0);
@@ -67,8 +76,69 @@ function settingsPath(scope: string): string {
   process.exit(2);
 }
 
+const headerPath = () => (process.env.CREWROOM_HOME ? join(HOME, 'hook-header') : '$HOME/.crewroom/hook-header');
+
+function readJson(path: string): Record<string, unknown> {
+  if (!existsSync(path)) return {};
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    console.error(`${path} is not valid JSON. Nothing was changed.`);
+    process.exit(1);
+  }
+}
+
+function backupAndWrite(path: string, content: string) {
+  mkdirSync(dirname(path), { recursive: true });
+  if (existsSync(path)) {
+    const backup = `${path}.crewroom-backup-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+    copyFileSync(path, backup);
+    console.log(`Backup: ${backup}`);
+  }
+  writeFileSync(path, content);
+}
+
+/** Codex: same shape as Claude Code settings, in $CODEX_HOME/hooks.json. Codex asks you to trust new hooks in /hooks. */
+async function codexHooks(action: 'install' | 'remove') {
+  const path = join(codexHome(), 'hooks.json');
+  const current = readJson(path);
+  const command = hookCommand(PORT, headerPath(), '/api/hook/codex');
+  const next = action === 'install' ? withCrewroom(current, command, CODEX_HOOK_EVENTS) : withoutCrewroom(current);
+  if (JSON.stringify(next) === JSON.stringify(current)) return console.log(action === 'install' ? 'crewroom hooks for Codex are already installed.' : 'No crewroom hooks for Codex to remove.');
+  console.log(`File: ${path}`);
+  console.log(action === 'install' ? `Add one hook on: ${CODEX_HOOK_EVENTS.join(', ')}\nCommand:\n  ${command}\nCodex support is experimental. Your other hooks stay as they are.` : 'Remove the crewroom hooks. Your other hooks stay as they are.');
+  if (!(await confirm('Write this change?'))) return console.log('Nothing was changed.');
+  backupAndWrite(path, `${JSON.stringify(next, null, 2)}\n`);
+  console.log(action === 'install' ? 'Installed. In Codex, open /hooks and trust the crewroom hook once; Codex skips new hooks until you do.' : 'Removed.');
+}
+
+/** Copilot: crewroom's own file in $COPILOT_HOME/hooks/, so no other hook file is touched. */
+async function copilotHooks(action: 'install' | 'remove') {
+  const path = join(copilotHome(), 'hooks', 'crewroom.json');
+  if (action === 'remove') {
+    if (!existsSync(path)) return console.log('No crewroom hooks for Copilot to remove.');
+    console.log(`Delete: ${path}`);
+    if (!(await confirm('Delete this file?'))) return console.log('Nothing was changed.');
+    rmSync(path);
+    return console.log('Removed.');
+  }
+  const content = `${JSON.stringify(copilotHooksFile(PORT, headerPath(), COPILOT_HOOK_EVENTS), null, 2)}\n`;
+  if (existsSync(path) && readFileSync(path, 'utf8') === content) return console.log('crewroom hooks for Copilot are already installed.');
+  console.log(`File: ${path} (crewroom's own file; your other hook files are not touched)`);
+  console.log(`One hook on: ${COPILOT_HOOK_EVENTS.join(', ')}. Copilot support is experimental. macOS and Linux only for now.`);
+  if (!(await confirm('Write this file?'))) return console.log('Nothing was changed.');
+  backupAndWrite(path, content);
+  console.log('Installed. Start a new Copilot session to load it.');
+}
+
 async function hooks(action: string | undefined) {
   if (action !== 'install' && action !== 'remove') usage();
+  if (values.tool === 'codex') return codexHooks(action);
+  if (values.tool === 'copilot') return copilotHooks(action);
+  if (values.tool !== 'claude') {
+    console.error(`Unknown tool "${values.tool}". Use claude, codex or copilot.`);
+    process.exit(2);
+  }
   const path = settingsPath(values.scope!);
   let settings: Record<string, unknown> = {};
   if (existsSync(path)) {
@@ -93,7 +163,7 @@ async function hooks(action: string | undefined) {
       return;
     }
   }
-  const headerFile = process.env.CREWROOM_HOME ? join(HOME, 'hook-header') : '$HOME/.crewroom/hook-header';
+  const headerFile = headerPath();
   const command = hookCommand(PORT, headerFile);
   const next = action === 'install' ? withCrewroom(settings, command) : withoutCrewroom(settings);
   if (JSON.stringify(next) === JSON.stringify(settings)) {

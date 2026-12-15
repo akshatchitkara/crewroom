@@ -1,4 +1,4 @@
-// What every agent runtime (Claude Code now; Codex, OpenCode later) provides.
+// What every agent runtime (Claude Code, Codex CLI, Copilot CLI, ...) provides.
 import type { Capabilities, CrewEvent } from './event.ts';
 
 export interface Offsets {
@@ -21,8 +21,16 @@ export interface Running {
 
 export interface Adapter {
   runtime: string;
+  /** Name shown in the UI, for example "Codex CLI". */
+  label: string;
+  /** Built from documented or third-party formats without real sessions to check against. */
+  experimental: boolean;
   capabilities: Capabilities;
+  /** Is this tool used on this machine? Adapters for absent tools are not started. */
+  present(): boolean;
+  /** The command that reopens a session in its own tool. */
+  resumeCommand(sessionId: string): string;
   start(emit: (e: CrewEvent) => void, opts: StartOptions): Promise<Running>;
-  /** Turn one hook payload into events, if this runtime has hooks. */
-  fromHook?(payload: unknown): CrewEvent[];
+  /** Turn one hook payload into events, if this runtime has hooks. `event` comes from the URL when the payload lacks it. */
+  fromHook?(payload: unknown, event?: string): CrewEvent[];
 }

@@ -9,9 +9,9 @@ export const MARKER = '# crewroom';
 type Json = Record<string, any>;
 
 /** One curl call: silent, 0.3 s cap, never fails, so Claude Code is never slowed or blocked. */
-export function hookCommand(port: number, headerFile: string): string {
+export function hookCommand(port: number, headerFile: string, path = '/api/hook'): string {
   const header = headerFile.includes(' ') || headerFile.includes('$') ? `"${headerFile}"` : headerFile;
-  return `curl -s -m 0.3 -o /dev/null -H @${header} -H 'content-type: application/json' --data-binary @- http://127.0.0.1:${port}/api/hook || true ${MARKER}`;
+  return `curl -s -m 0.3 -o /dev/null -H @${header} -H 'content-type: application/json' --data-binary @- http://127.0.0.1:${port}${path} || true ${MARKER}`;
 }
 
 const isOurs = (h: unknown) => typeof (h as Json)?.command === 'string' && (h as Json).command.includes(MARKER);
@@ -32,10 +32,11 @@ export function withoutCrewroom(settings: Json): Json {
   return out;
 }
 
-export function withCrewroom(settings: Json, command: string): Json {
+/** Claude Code settings and Codex hooks.json share this shape: { hooks: { Event: [{ hooks: [handler] }] } }. */
+export function withCrewroom(settings: Json, command: string, events: readonly string[] = HOOK_EVENTS): Json {
   const out = withoutCrewroom(settings);
   out.hooks ??= {};
-  for (const event of HOOK_EVENTS) {
+  for (const event of events) {
     out.hooks[event] = [...(Array.isArray(out.hooks[event]) ? out.hooks[event] : []), { hooks: [{ type: 'command', command, timeout: 2 }] }];
   }
   return out;
@@ -57,4 +58,13 @@ export function pluginEnabled(settings: Json): boolean {
 
 export function hasCrewroom(settings: Json): boolean {
   return JSON.stringify(withoutCrewroom(settings)) !== JSON.stringify(settings);
+}
+
+/** Copilot CLI: crewroom's own file in ~/.copilot/hooks/, so no other hook file is touched.
+ *  The event goes in the URL because Copilot's camelCase payloads may not name it. */
+export function copilotHooksFile(port: number, headerFile: string, events: readonly string[]): Json {
+  return {
+    version: 1,
+    hooks: Object.fromEntries(events.map((e) => [e, [{ type: 'command', bash: hookCommand(port, headerFile, `/api/hook/copilot/${e}`), timeoutSec: 2 }]])),
+  };
 }
