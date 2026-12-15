@@ -84,9 +84,10 @@ for (const [k, id] of [[1, 'ex1'], [2, 'ex2']] as const) {
   const tools = [...['a', 'b', 'c', 'd', 'e', 'f'].map((f, i) => readTool(`${id}r${i}`, `/work/shop/src/${f}.ts`)), ...['token', 'login', 'verify', 'jwt'].map((p, i) => ({ type: 'tool_use', id: `${id}g${i}`, name: 'Grep', input: { pattern: p } }))];
   writeFileSync(join(exSub, `agent-${id}.jsonl`), tools.map((t, i) => line({ ...base('s-explore', shop, at(290 - k * 12 - i)), type: 'assistant', uuid: `${id}u${i}`, agentId: id, requestId: `${id}q${i}`, message: { ...use(`${id}m${i}`, i ? 20000 : 0, i ? 0 : 20000), content: [t] } })).join('\n') + '\n');
 }
-// A user-level agent file, so the model suggestion can offer its command.
+// A user-level agent file, so the model suggestion can offer its command. Its file name differs from its
+// name: line, as Claude Code allows (phase 6: matched by name).
 mkdirSync(join(claudeDir, 'agents'), { recursive: true });
-writeFileSync(join(claudeDir, 'agents', 'Explore.md'), '---\nname: Explore\ndescription: Finds things\nmodel: opus\n---\nExplore the code.\n');
+writeFileSync(join(claudeDir, 'agents', 'finder.md'), '---\nname: Explore\ndescription: Finds things\nmodel: opus\n---\nExplore the code.\n');
 
 session('/work/blog', 's-blog', [
   { type: 'ai-title', sessionId: 's-blog', aiTitle: 'Blog post draft' },
@@ -120,7 +121,13 @@ export const DEMO_DIR = join(E2E_ROOT, 'work', 'demo');
 mkdirSync(DEMO_DIR, { recursive: true });
 session(DEMO_DIR, 's-demo', [
   { ...base('s-demo', DEMO_DIR, at(7200)), type: 'user', uuid: 'd1', promptId: 'dp1', message: { content: 'Set up the demo' } },
+  // Phase 6: the demo used one plugin's skill, so the other plugin shows as not used.
+  { ...base('s-demo', DEMO_DIR, at(7190)), type: 'assistant', uuid: 'd2', requestId: 'dr2', message: { id: 'dm2', model: 'claude-sonnet-5-5', usage: { input_tokens: 10, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, content: [{ type: 'tool_use', id: 'dt2', name: 'Skill', input: { skill: 'lens-tools:check' } }] } },
 ]);
+// Phase 6: a project agent with a typo'd field, and an MCP server whose settings hold a secret.
+mkdirSync(join(DEMO_DIR, '.claude', 'agents'), { recursive: true });
+writeFileSync(join(DEMO_DIR, '.claude', 'agents', 'review.md'), `---\nname: code-reviewer\ndescription: Reviews code\npermission_mode: plan\ntools: Read, Grep\n---\nNever show this body ${FAKE_SECRET}\n`);
+writeFileSync(join(DEMO_DIR, '.mcp.json'), JSON.stringify({ mcpServers: { lensdb: { command: 'lensdb', env: { KEY: FAKE_SECRET } } } }));
 mkdirSync(E2E_HOME, { recursive: true });
 writeFileSync(join(E2E_HOME, 'config.json'), JSON.stringify({ runs: { enabled: true, claudePath: join(import.meta.dirname, '..', 'fixtures', 'fake-claude.mjs') } }));
 
@@ -131,5 +138,5 @@ const { startApp } = await import('../../src/app.ts');
 const { claudeCode } = await import('../../src/adapters/claude-code/index.ts');
 const { codex } = await import('../../src/adapters/codex/index.ts');
 const { copilot } = await import('../../src/adapters/copilot/index.ts');
-const app = await startApp({ port: E2E_PORT, home: E2E_HOME, backfillHours: 24, adapters: [claudeCode, codex, copilot] });
+const app = await startApp({ port: E2E_PORT, home: E2E_HOME, backfillHours: 24, adapters: [claudeCode, codex, copilot], teBin: join(import.meta.dirname, '..', 'fixtures', 'fake-te.mjs') });
 console.log(`e2e server ${app.url}`);

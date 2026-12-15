@@ -63,6 +63,8 @@
   .actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; align-items: center; }
   button.danger { border-color: #7a2e2e; color: #ffb3b3; }
   .run-item { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-bottom: 8px; }
+  ul.plain { list-style: none; padding: 0; margin: 0; }
+  pre { white-space: pre-wrap; }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>
 </head>
@@ -74,6 +76,7 @@
     <button role="tab" id="tab-inbox" aria-controls="inbox" aria-selected="false" tabindex="-1">Inbox <span id="inbox-count"></span></button>
     <button role="tab" id="tab-cost" aria-controls="cost" aria-selected="false" tabindex="-1">Cost</button>
     <button role="tab" id="tab-office" aria-controls="office" aria-selected="false" tabindex="-1">Office</button>
+    <button role="tab" id="tab-setup" aria-controls="setup" aria-selected="false" tabindex="-1">Setup</button>
   </div>
   <span class="spacer"></span>
   <span id="watching" class="muted"></span>
@@ -121,6 +124,15 @@
       <canvas id="office-canvas" aria-hidden="true"></canvas>
       <h2 id="office-list-h" class="list-h">Who is in the office</h2>
       <div id="office-list" aria-labelledby="office-list-h"></div>
+    </section>
+
+    <section role="tabpanel" id="setup" aria-labelledby="tab-setup" class="panel" hidden>
+      <div class="toolbar">
+        <label>Project <select id="setup-project"></select></label>
+        <button id="setup-refresh" type="button">Read again</button>
+      </div>
+      <p class="muted">What is installed for this project, what it adds to every session, and what you used in the last 30 days. crewroom only reads here; every change is a command for you to run.</p>
+      <div id="setup-body" aria-live="polite"></div>
     </section>
   </div>
 

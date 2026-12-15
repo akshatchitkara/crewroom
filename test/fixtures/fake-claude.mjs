@@ -5,6 +5,7 @@
 //   LONG    keep running until stopped
 //   IGNORE  like LONG, but ignore SIGINT (and SIGTERM with IGNORE-ALL)
 //   CRASH   print to stderr and exit 1
+// Phase 6: `plugin list --json` and `plugin details <name>` answer from the fixed set below.
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -12,6 +13,25 @@ import { join } from 'node:path';
 const args = process.argv.slice(2);
 if (args.includes('--version')) {
   console.log(process.env.FAKE_CLAUDE_VERSION ?? '2.1.346 (Claude Code)');
+  process.exit(0);
+}
+// Phase 6: three plugins. lens-tools has an MCP server whose settings hold a secret crewroom must drop.
+const DAY = 86_400_000;
+const PLUGINS = {
+  tokeneconomizer: { id: 'tokeneconomizer@tokeneconomizer', version: '0.1.0', scope: 'user', enabled: true, installedAt: new Date(Date.now() - 3 * DAY).toISOString(), details: { skills: ['status', 'toolprune'], agents: [], hooks: 4, mcp: [], tok: '~317' } },
+  'lens-tools': { id: 'lens-tools@market', version: '1.0.0', scope: 'user', enabled: true, installedAt: new Date(Date.now() - 40 * DAY).toISOString(), mcpServers: { lensdb: { command: 'lensdb', args: ['--token', 'sk-ant-api03-PLUGINSECRETPLUGINSECRETPLUGINSECRET'], env: { LENS_KEY: 'sk-ant-api03-PLUGINSECRETPLUGINSECRETPLUGINSECRET' } } }, details: { skills: ['check'], agents: [], hooks: 0, mcp: ['lensdb'], tok: '~420' } },
+  'unused-pack': { id: 'unused-pack@market', version: '2.0.0', scope: 'user', enabled: true, installedAt: new Date(Date.now() - 40 * DAY).toISOString(), details: { skills: ['a', 'b', 'c'], agents: [], hooks: 0, mcp: [], tok: '~1,250' } },
+};
+if (args[0] === 'plugin' && args[1] === 'list') {
+  console.log(JSON.stringify(Object.values(PLUGINS).map(({ details, ...p }) => ({ ...p, installPath: `/nowhere/${p.id}` }))));
+  process.exit(0);
+}
+if (args[0] === 'plugin' && args[1] === 'details') {
+  const p = PLUGINS[args[2]];
+  if (!p) process.exit(1);
+  const d = p.details;
+  const line = (label, xs) => `  ${label} (${xs.length})${xs.length ? `  ${xs.join(', ')}` : ''}`;
+  console.log([`${args[2]} ${p.version}`, '', 'Component inventory', line('Skills', d.skills), line('Agents', d.agents), `  Hooks (${d.hooks})`, `${line('MCP servers', d.mcp)}${d.mcp.length ? '  (tool schemas resolved at runtime; not counted)' : ''}`, '  LSP servers (0)', '', 'Projected token cost', `  Always-on:   ${d.tok} tok   added to every session`].join('\n'));
   process.exit(0);
 }
 const flag = (name) => {

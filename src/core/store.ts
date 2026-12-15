@@ -140,6 +140,33 @@ export class Store {
       ) WHERE n = 1 AND ts >= ? ORDER BY ts`).all(sinceTs) as { json: string }[]).map((r) => JSON.parse(r.json));
   }
 
+  /** Phase 6: what was used since ts, one row per session and thing (skills, MCP tools, typed slash commands, sub-agent roles). */
+  usedSince(sinceTs: string): { session: string; project: string | null; kind: string; tool: string | null; summary: string | null; agent: string | null; text: string | null; last: string }[] {
+    const things = this.db.prepare(`SELECT session, json_extract(json, '$.session.project') AS project, kind,
+        json_extract(json, '$.tool.name') AS tool, json_extract(json, '$.tool.summary') AS summary, NULL AS agent,
+        CASE WHEN kind = 'prompt' THEN substr(json_extract(json, '$.text'), 1, 100) END AS text, MAX(ts) AS last
+      FROM events
+      WHERE kind IN ('tool.start', 'prompt') AND ts >= ? AND (
+        (kind = 'tool.start' AND (json_extract(json, '$.tool.name') = 'Skill' OR substr(json_extract(json, '$.tool.name'), 1, 5) = 'mcp__'))
+        OR (kind = 'prompt' AND substr(json_extract(json, '$.text'), 1, 1) = '/'))
+      GROUP BY session, project, kind, tool, summary, text`).all(sinceTs);
+    const roles = this.db.prepare(`SELECT session, json_extract(json, '$.session.project') AS project, 'agent' AS kind, NULL AS tool, NULL AS summary,
+        json_extract(json, '$.agent.type') AS agent, NULL AS text, MAX(ts) AS last
+      FROM events WHERE kind = 'tool.start' AND ts >= ? AND agent IS NOT NULL
+      GROUP BY session, project, agent`).all(sinceTs);
+    return [...things, ...roles] as any;
+  }
+
+  /** Phase 6: tokens per session and model since ts (summed here, priced by the caller), with the lead's project. */
+  spendSince(sinceTs: string): { session: string; project: string | null; model: string | null; first: string; in: number; out: number; cacheRead: number; cacheWrite: number; cacheWrite1h: number }[] {
+    return this.db.prepare(`SELECT session, MAX(CASE WHEN agent IS NULL THEN json_extract(json, '$.session.project') END) AS project,
+        json_extract(json, '$.model') AS model, MIN(ts) AS first,
+        COALESCE(SUM(json_extract(json, '$.usage.in')), 0) AS "in", COALESCE(SUM(json_extract(json, '$.usage.out')), 0) AS out,
+        COALESCE(SUM(json_extract(json, '$.usage.cacheRead')), 0) AS cacheRead, COALESCE(SUM(json_extract(json, '$.usage.cacheWrite')), 0) AS cacheWrite,
+        COALESCE(SUM(json_extract(json, '$.usage.cacheWrite1h')), 0) AS cacheWrite1h
+      FROM events WHERE kind = 'usage' AND ts >= ? GROUP BY session, model`).all(sinceTs) as any;
+  }
+
   /** The audit log of what crewroom itself did (phase 5). Append-only from the app. */
   addAction(a: ActionRow) {
     this.db.prepare('INSERT INTO actions (ts, action, run, session, folder, tool, detail, mode, model, result, cost_usd, prompt_len, prompt_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')

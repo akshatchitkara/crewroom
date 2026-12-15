@@ -57,7 +57,10 @@ test('typed prompts are kept in full (redacted); harness messages and sub-agent 
   assert.equal(p.events[0].kind, 'prompt');
   assert.match(p.events[0].text!, /^fix the login bug, key \[hidden\]$/);
   assert.equal(parseLine(line({ ...common, type: 'user', uuid: 'u2', isMeta: true, message: { content: 'meta' } }), ctx).events.length, 0);
-  assert.equal(parseLine(line({ ...common, type: 'user', uuid: 'u3', message: { content: '<command-name>/clear</command-name>' } }), ctx).events.length, 0);
+  // A typed slash command is kept as just "/name" (phase 6 counts it as a use); its arguments are dropped.
+  const slash = parseLine(line({ ...common, type: 'user', uuid: 'u3', promptId: 'p3', message: { content: '<command-message>deliver</command-message>\n<command-name>/deliver</command-name>\n<command-args>ship it with key sk-ant-' + 'z'.repeat(30) + '</command-args>' } }), ctx);
+  assert.deepEqual(slash.events.map((e) => [e.kind, e.text]), [['prompt', '/deliver']]);
+  assert.equal(parseLine(line({ ...common, type: 'user', uuid: 'u5', message: { content: '<local-command-stdout>done</local-command-stdout>' } }), ctx).events.length, 0);
   const sub = newContext('s1', { id: 'a1', type: 'engineer' });
   assert.equal(parseLine(line({ ...common, type: 'user', uuid: 'u4', agentId: 'a1', message: { content: 'brief from lead' } }), sub).events.length, 0);
 });

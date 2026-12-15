@@ -93,6 +93,7 @@ Both show tokens but no dollar figure for now: Copilot is billed per request, an
     - walking out the door: finished
   - Click anyone to open their timeline.
   - A text list under the drawing gives the same information for keyboard and screen-reader users.
+- **Setup:** for each project, the plugins, skills, agents and MCP servers it loads, what they add to every session, what you used in the last 30 days, and how helper plugins such as TokenEconomizer are doing. See [Your Claude Code setup](#your-claude-code-setup).
 
 ## Wasted tokens
 
@@ -122,6 +123,19 @@ crewroom points at places where agents spend tokens for nothing, across every se
   ```
 
 To spot repeats, crewroom keeps each Bash command's program and subcommand (e.g. `npm run test`) and a keyed hash of it that only matches on this machine. The command itself is never stored.
+
+## Your Claude Code setup
+
+Everything you install adds text to every session: each plugin's and skill's description, each agent's description, each MCP server's tool list. The **Setup** tab, or `npx crewroom setup` in a project folder, shows for each project:
+
+- **What is installed:** plugins (on or off), your own and the project's skills, agent files and MCP servers.
+- **What it costs every session,** before you type anything. Plugin figures come from Claude Code's own `claude plugin details`; for your own skills and agents they are estimates from the description length. MCP servers' tool lists are not counted (run `/context` in Claude Code to see them).
+- **Not used in 30 days,** most expensive first, with the command to turn each one off for you to copy. Skill calls, slash commands you type, MCP tool calls and sub-agent runs count as use. Plugins that work through hooks are not listed, because they work without being called.
+- **Agent file checks:** a missing name or description, two files with the same name, a user agent hidden by a project agent of the same name, field names Claude Code ignores without telling you (such as `permission_mode`), and fields plugin agents ignore. Agents are matched by their `name:` line, as Claude Code does, so a renamed file is found too.
+- **Helpers:** if you use TokenEconomizer, what it reports about itself (its settings, facts learned, tools it proposes to leave out, its warnings) and a pointer to review a proposal. If you use Anthropic's claude-code-setup or claude-md-management plugins, the command to ask them for a review, with crewroom's evidence ready to paste.
+- **Before and after:** the estimated cost per session in the 14 days before and after you installed a helper, once there are 5 sessions on each side. It is an estimate, and other changes in your work move it too.
+
+crewroom only reads here. The only commands it runs are `claude plugin list --json`, `claude plugin details <name>` and TokenEconomizer's `te status --json`. It never installs, turns off or configures a plugin, and never runs another plugin's commands that change anything.
 
 ## Starting agents (opt-in)
 
@@ -166,6 +180,7 @@ Every action (start, follow-up, stop, allow, deny, timeout, turning it on or off
 - Bash commands are kept as program and subcommand plus a keyed hash (key in `~/.crewroom/fingerprint-key`, mode 0600), never in full.
 - The only files crewroom changes are the ones you approve on the command line: hook settings, allow rules, a sub-agent's `model:` line and `~/.crewroom/config.json`, each with a backup.
 - With starting agents on, run actions from the page need a launch key. It comes in the link's `#fragment`, so it is never sent in a request line or logged, and it changes on every start. Pages refuse to be shown in a frame. A run's permission hook uses its own token.
+- The Setup view reads only the frontmatter of agent and skill files, never their instructions. MCP servers are kept by name only: their commands, arguments, URLs, headers and `env` values are dropped as soon as they are read.
 - No telemetry.
 
 ## Development
@@ -178,7 +193,7 @@ npm run e2e          # Playwright + axe; first run: npx playwright install chrom
 npm run build        # compile to dist/ (what npx runs)
 ```
 
-Design notes: [spike](docs/spike-0.md), [phase 1](docs/phase-1-plan.md), [phase 2](docs/phase-2-plan.md), [phase 3](docs/phase-3-plan.md), [phase 4](docs/phase-4-plan.md), [phase 5](docs/phase-5-plan.md) (starting agents, Claude Code only; Codex and Copilot deferred).
+Design notes: [spike](docs/spike-0.md), [phase 1](docs/phase-1-plan.md), [phase 2](docs/phase-2-plan.md), [phase 3](docs/phase-3-plan.md), [phase 4](docs/phase-4-plan.md), [phase 5](docs/phase-5-plan.md) (starting agents, Claude Code only; Codex and Copilot deferred), [phase 6](docs/phase-6-plan.md) (the Setup view).
 
 ## Credits
 

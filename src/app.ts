@@ -10,7 +10,8 @@ import type { Adapter, Running } from './core/adapter.ts';
 import { costReport } from './core/cost.ts';
 import { ROLE_FILE } from './agent-file.ts';
 import { keyedHash, loadFingerprintKey } from './core/fingerprint.ts';
-import { type Clock, launchKeyFile, newLaunchKey, Refused, Runner, saveLaunchKey, sameSecret } from './runs.ts';
+import { type Clock, findOnPath, launchKeyFile, newLaunchKey, readRunsConfig, Refused, Runner, saveLaunchKey, sameSecret } from './runs.ts';
+import { findAgentFile, setupReport, tePath, toUsedRows } from './setup.ts';
 import { hotFiles, promptOutcomes, roleModels, subagentOverlap } from './core/repeats.ts';
 import { allowSuggestions, cacheReport, contextOf, hookHealth, missText, startupBaseline, walkCache } from './core/insights.ts';
 import type { CrewEvent } from './core/event.ts';
@@ -26,6 +27,8 @@ export interface AppOptions {
   log?: (msg: string) => void;
   /** Tests only: a clock for run timers (permission timeout, stop escalation). */
   runsClock?: Clock;
+  /** Tests only: TokenEconomizer's te command (default: ~/.tokeneconomizer/bin/te). */
+  teBin?: string;
 }
 
 const WEB = fileURLToPath(new URL('../web/', import.meta.url));
@@ -227,11 +230,12 @@ export async function startApp(opts: AppOptions) {
     return s?.title ?? s?.project?.split(/[\\/]/).filter(Boolean).slice(-2).join('/') ?? id.slice(0, 8);
   };
   // Where a role's agent file lives, if it is a plain file crewroom may offer to change: a project's .claude/agents or the user's.
+  // Matched by the frontmatter name:, as Claude Code does, so a renamed file is still found.
   const agentFileFor = (role: string, events: CrewEvent[]) => {
     if (!ROLE_FILE.test(role)) return undefined;
     const projects = [...new Set(events.filter((e) => e.agent?.type === role).map((e) => e.session.project).filter((p): p is string => !!p))];
-    for (const project of projects) if (existsSync(join(project, '.claude', 'agents', `${role}.md`))) return { scope: 'project', project };
-    if (existsSync(join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'agents', `${role}.md`))) return { scope: 'user' };
+    for (const project of projects) if (findAgentFile(join(project, '.claude', 'agents'), role)) return { scope: 'project', project };
+    if (findAgentFile(join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'agents'), role)) return { scope: 'user' };
     return undefined;
   };
   // Phase 4 history views: cache panel, start-up baseline, hook health, allow suggestions.
@@ -254,6 +258,24 @@ export async function startApp(opts: AppOptions) {
       roles: roleModels(roleEvents).map((r) => ({ ...r, agentFile: agentFileFor(r.role, roleEvents) })),
     };
     insightsCache.set(range, { at: Date.now(), body });
+    return body;
+  };
+
+  // Phase 6: the Setup view, per project, kept for 10 minutes (plugin details are slow to read and rarely change).
+  const knownProjects = () => [...new Set([...store.knownFolders(), ...[...state.sessions.keys()].map((id) => state.project(id)).filter((p): p is string => !!p)])];
+  const setupCache = new Map<string, { at: number; body: Promise<unknown> }>();
+  const setup = (project: string, refresh: boolean) => {
+    const hit = setupCache.get(project);
+    if (hit && !refresh && Date.now() - hit.at < 600_000) return hit.body;
+    const body = setupReport(project, {
+      claude: readRunsConfig(opts.home).claudePath ?? findOnPath('claude'),
+      te: opts.teBin ?? tePath(),
+      used: (since) => toUsedRows(store.usedSince(since)),
+      spend: (since) => store.spendSince(since),
+      projectOf: (s) => state.project(s),
+    });
+    setupCache.set(project, { at: Date.now(), body });
+    body.catch(() => setupCache.delete(project));
     return body;
   };
 
@@ -386,6 +408,14 @@ export async function startApp(opts: AppOptions) {
         }
         case '/api/insights':
           return send(res, 200, insights(url.searchParams.get('range') ?? '30d'));
+        case '/api/setup': {
+          const project = url.searchParams.get('project');
+          const projects = knownProjects();
+          if (!project) return send(res, 200, { projects });
+          // Only folders crewroom has seen sessions in: the page can't point it at any other folder.
+          if (!projects.includes(project)) return send(res, 404, { error: 'unknown project' });
+          return send(res, 200, await setup(project, url.searchParams.get('refresh') === '1'));
+        }
         case '/api/cost':
           return send(res, 200, cost(url.searchParams.get('range') ?? '30d'));
         case '/api/import':

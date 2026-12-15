@@ -213,7 +213,13 @@ function fromUser(rec: Rec, ctx: FileContext, base: (k: CrewEvent['kind'], key: 
   const blocks: Rec[] | null = Array.isArray(content) ? content : null;
   if (blocks?.some((b) => b?.type === 'tool_result')) return out;
   const text = typeof content === 'string' ? content : (blocks ?? []).filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n');
-  if (text.trim() && !text.trimStart().startsWith('<')) {
+  // A slash command you typed is stored as "/name" (the Setup view counts it as a use); its arguments are not kept.
+  const slash = text.trimStart().startsWith('<command-') ? text.match(/<command-name>\/?([\w:.-]{1,80})<\/command-name>/) : null;
+  if (slash) {
+    const e = base('prompt', `prompt:${rec.promptId ?? rec.uuid}`);
+    e.text = `/${slash[1]}`;
+    out.push(e);
+  } else if (text.trim() && !text.trimStart().startsWith('<')) {
     // Same key as the hook's prompt_id, so the prompt is stored once.
     const e = base('prompt', `prompt:${rec.promptId ?? rec.uuid}`);
     e.text = redact(text);

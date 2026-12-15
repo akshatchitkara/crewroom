@@ -144,3 +144,9 @@ A short, fixed list of helper plugins that crewroom recognises. Each shows only 
 - Anthropic plugins installed here: `claude-code-setup` (`claude-automation-recommender`), `claude-md-management` (`claude-md-improver`).
 - crewroom code read on 15 Dec 2026: `src/adapters/claude-code/parse.ts` (Skill name kept in the tool summary, MCP tool names), `src/runs.ts` (`claudePath`, `findOnPath`, `command`), `src/app.ts` (`agentFileFor`), `src/agent-file.ts`, `src/core/repeats.ts` (`roleModels`).
 - Earlier plans: [phase 4](phase-4-plan.md) (D4, D5, the MCP server idea), [phase 5](phase-5-plan.md) (D10).
+
+## Notes from building it (15 Dec 2026)
+- **Typed slash commands are now stored as prompts holding just `/name`** (for example `/deliver`), with their arguments dropped. Before, crewroom skipped them when reading transcripts, so a skill you only ever type would have shown as "not used". Hook-installed sessions already stored them as prompts.
+- `claude plugin details` prints thousands with a comma (`~2,522 tok`); the parser handles it.
+- Plugins whose always-on cost is 0 (Claude Code's built-in ones) are left out of "Not used in 30 days".
+- Checked on the owner's Multicloud project: about 10,900 tokens are added to every session; three plugins not used in 30 days account for about 3,250 of them.

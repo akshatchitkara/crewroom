@@ -6,6 +6,7 @@
 //   crewroom hooks remove  [--tool claude|codex|copilot] [--scope user|project] [--yes]
 //   crewroom allow add|remove '<rule>' [--scope local|project|user] [--yes]
 //   crewroom agent model <role> <model> [--scope project|user] [--yes]
+//   crewroom setup [--project <path>]             what is installed, its cost per session, what is used (phase 6, read-only)
 //   crewroom runs on|off|limits|stop-all          starting agents from the page (phase 5, opt-in)
 //   crewroom audit [--days N]                     what crewroom itself did
 //   crewroom open                                 open the console with its launch key
@@ -22,6 +23,7 @@ import { COPILOT_HOOK_EVENTS } from './adapters/copilot/hooks.ts';
 import { copilot, copilotHome } from './adapters/copilot/index.ts';
 import { startApp } from './app.ts';
 import { MODEL_VALUE, ROLE_FILE, withAgentModel } from './agent-file.ts';
+import { findAgentFile, setupReport, tePath, toUsedRows, type SetupReport } from './setup.ts';
 import { isNarrowRule } from './core/fingerprint.ts';
 import { copilotHooksFile, hasCrewroom, HOOK_EVENTS, hookCommand, PLUGIN_ID, pluginEnabled, withAllowRule, withCrewroom, withoutAllowRule, withoutCrewroom } from './hooks-install.ts';
 import { rmSync } from 'node:fs';
@@ -44,6 +46,7 @@ const { values, positionals } = parseArgs({
     daily: { type: 'string' },
     'max-concurrent': { type: 'string' },
     days: { type: 'string' },
+    project: { type: 'string' },
   },
 });
 
@@ -72,6 +75,7 @@ function usage(): never {
   crewroom runs limits [--max-concurrent N] [--budget USD] [--turns N] [--daily USD]
   crewroom runs stop-all                          stop every agent crewroom started
   crewroom audit [--days 7]                       list what crewroom itself did
+  crewroom setup [--project <path>]               plugins, skills, agents and MCP servers: cost per session and use
   crewroom open                                   open the console (with its launch key)
 
 Data lives in ${HOME}. Nothing leaves this machine.`);
@@ -267,9 +271,10 @@ async function agentModel(sub: string | undefined, role: string | undefined, mod
     console.error(`Unknown scope "${scope}". Use project or user.`);
     process.exit(2);
   }
-  const path = join(dir, `${role}.md`);
+  // Matched by the frontmatter name:, as Claude Code does, so a renamed file is found too.
+  const path = findAgentFile(dir, role) ?? join(dir, `${role}.md`);
   if (!existsSync(path)) {
-    console.error(`No agent file at ${path}. Nothing was changed.`);
+    console.error(`No agent named ${role} in ${dir}. Nothing was changed.`);
     process.exit(1);
   }
   const text = readFileSync(path, 'utf8');
@@ -284,6 +289,67 @@ async function agentModel(sub: string | undefined, role: string | undefined, mod
   backupAndWrite(path, next.text);
   audit({ action: 'agent.model', folder: path, detail: `${role} ${model}`, result: 'written' });
   console.log('Done. New sub-agents of this role use it.');
+}
+
+/** The Setup view as text. Read-only: it only reads files and runs Claude Code's and TokenEconomizer's status commands. */
+async function setup() {
+  const project = resolve(values.project ?? '.');
+  const store = new Store(join(HOME, 'crewroom.db'));
+  let r: SetupReport;
+  try {
+    r = await setupReport(project, {
+      claude: readRunsConfig(HOME).claudePath ?? findOnPath('claude'),
+      te: tePath(),
+      used: (since) => toUsedRows(store.usedSince(since)),
+      spend: (since) => store.spendSince(since),
+    });
+  } finally {
+    store.close();
+  }
+  const used = (u: { sessions: number; last: string } | null) => (u ? `used in ${u.sessions} session${u.sessions === 1 ? '' : 's'}, last ${u.last.slice(0, 10)}` : 'not used in 30 days');
+  const tok = (n: number | null | undefined) => (n == null ? 'unknown' : `~${n} tok`);
+  console.log(`Setup for ${project}\n`);
+  if (r.claudeNote) console.log(`${r.claudeNote}\n`);
+  console.log(`About ${r.total.tokens} tokens are added to every session here before you type anything.${r.total.unknownPlugins.length ? ` Not known for: ${r.total.unknownPlugins.join(', ')}.` : ''}`);
+  if (r.total.top.length) console.log(`Biggest: ${r.total.top.map((t) => `${t.name} (${t.kind}, ~${t.tokens})`).join(', ')}`);
+  if (r.mcp.length) console.log('MCP servers add their tool lists too; that is not counted here (run /context in Claude Code).');
+  console.log('\nPlugins');
+  for (const p of r.plugins) console.log(`  ${p.on ? 'on ' : 'off'}  ${p.name}${p.version ? ` ${p.version}` : ''}  ${p.on ? tok(p.alwaysOn) : ''}  ${p.on ? used(p.used) : ''}`.trimEnd());
+  if (r.skills.length) {
+    console.log('\nYour skills');
+    for (const s of r.skills) console.log(`  ${s.name} (${s.scope})  ~${s.tokens} tok, estimate  ${used(s.used)}`);
+  }
+  console.log('\nAgents');
+  if (!r.agents.length) console.log('  No agent files for this project or in your user folder.');
+  for (const a of r.agents) {
+    const extra = [a.permissionMode && a.permissionMode !== 'default' ? `mode ${a.permissionMode}` : '', a.hooks || a.mcpServers ? 'runs commands' : '', a.memory ? 'memory' : ''].filter(Boolean).join(', ');
+    console.log(`  ${a.name} (${a.scope})  ${a.model ?? 'inherit'}  tools: ${a.tools ? a.tools.join(', ') : 'all'}${extra ? `  [${extra}]` : ''}  ${used(a.used)}`);
+    for (const c of a.checks) console.log(`    ! ${c}`);
+  }
+  for (const a of r.pluginAgentChecks) for (const c of a.checks) console.log(`  ${a.name}: ! ${c}`);
+  if (r.builtinAgents.length) console.log(`  Built-in or plugin agents seen: ${r.builtinAgents.map((b) => b.name).join(', ')}`);
+  if (r.mcp.length) {
+    console.log('\nMCP servers');
+    for (const m of r.mcp) console.log(`  ${m.name} (${m.scope === 'plugin' ? `plugin ${m.plugin}` : m.scope})  ${used(m.used)}`);
+  }
+  console.log('\nNot used in 30 days');
+  if (!r.unused.length) console.log('  Nothing: everything installed was used.');
+  for (const u of r.unused) {
+    console.log(`  ${u.name} (${u.kind})  ${tok(u.tokens)} every session`);
+    if (u.command) console.log(`    ${u.command}`);
+    console.log(`    ${u.note}`);
+  }
+  for (const h of r.helpers) {
+    console.log(`\n${h.label}${h.on ? '' : ' (off)'}`);
+    if ('te' in h) {
+      if (h.note) console.log(`  ${h.note}`);
+      if (h.te) console.log(`  micro-skills ${h.te.microskills}, tool pruning ${h.te.toolprune}, loop guard ${h.te.loopguard}; ${h.te.sessionsSeen} sessions seen, ${h.te.facts} facts, ${h.te.proposal.length} tools proposed, ${h.te.applied.length} applied`);
+      for (const w of h.te?.warnings ?? []) console.log(`  ! ${w}`);
+      for (const p of h.pointers ?? []) console.log(`  - ${p}`);
+    } else console.log(`  Run in Claude Code: ${h.command}`);
+    if (h.compare) console.log(h.compare.enough ? `  Estimated cost per session: ${h.compare.before.medianUsd!.toFixed(2)} USD before, ${h.compare.after.medianUsd!.toFixed(2)} USD after (${h.compare.before.sessions} and ${h.compare.after.sessions} sessions). An estimate; other changes in your work move it too.` : `  Before and after: not enough sessions yet (${h.compare.before.sessions} before, ${h.compare.after.sessions} after; 5 each needed).`);
+  }
+  console.log(`\nCounted: ${r.counted}`);
 }
 
 /** One audit row from the CLI, in the same database as the console. Never fails the command. */
@@ -461,6 +527,7 @@ try {
   else if (cmd === 'agent') await agentModel(sub, positionals[2], positionals[3]);
   else if (cmd === 'runs') await runs(sub);
   else if (cmd === 'audit') await auditList();
+  else if (cmd === 'setup') await setup();
   else if (cmd === 'open') openConsole();
   else usage();
 } catch (err) {

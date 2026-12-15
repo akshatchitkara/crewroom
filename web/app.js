@@ -121,6 +121,7 @@ function showTab(tab) {
     $(t.getAttribute('aria-controls')).hidden = !on;
   }
   if (tab.id === 'tab-cost') loadCost();
+  if (tab.id === 'tab-setup') loadSetup();
 }
 for (const t of tabs) {
   t.addEventListener('click', () => showTab(t));
@@ -413,6 +414,101 @@ function roleSuggestion(r) {
     el('div', { class: 'muted' }, 'The command changes only the model: line of the agent file, after showing the change and asking. It keeps a backup.'));
 }
 const CAUSES = { idle: 'idle too long', model: 'model switched', compaction: 'after a compaction', unknown: 'unknown' };
+
+// ---------- setup (phase 6) ----------
+let setupProject = null;
+async function loadSetup(refresh = false) {
+  const pick = $('setup-project');
+  if (!pick.options.length || refresh) {
+    const { projects } = await (await fetch('/api/setup')).json();
+    const want = setupProject ?? (selected && data.sessions.find((s) => s.id === selected.sessionId)?.project) ?? projects[0] ?? null;
+    pick.replaceChildren(...projects.map((p) => el('option', { value: p, selected: p === want }, short(p))));
+    setupProject = projects.includes(want) ? want : projects[0] ?? null;
+  }
+  if (!setupProject) return $('setup-body').replaceChildren(el('p', { class: 'muted' }, 'No projects yet: crewroom shows a project once it has seen a session in it.'));
+  $('setup-body').replaceChildren(el('p', { class: 'muted', role: 'status' }, 'Reading your setup… The first time takes a few seconds, while Claude Code lists each plugin.'));
+  const res = await fetch(`/api/setup?project=${encodeURIComponent(setupProject)}${refresh ? '&refresh=1' : ''}`);
+  if (!res.ok) return $('setup-body').replaceChildren(el('p', { class: 'warn' }, "Couldn't read the setup for this project."));
+  renderSetup(await res.json());
+}
+$('setup-project').addEventListener('change', (e) => {
+  setupProject = e.target.value;
+  loadSetup();
+});
+$('setup-refresh').addEventListener('click', () => loadSetup(true));
+
+const usedText = (u) => (u ? `${u.sessions} session${u.sessions === 1 ? '' : 's'}, last ${u.last.slice(0, 10)}` : 'not used in 30 days');
+const tokText = (n) => (n == null ? 'not known' : `~${n.toLocaleString()} tokens`);
+function copyRow(cmd) {
+  const btn = el('button', { type: 'button', 'data-command': cmd }, 'Copy command');
+  btn.addEventListener('click', (e) => copy(cmd, e.currentTarget, 'Copy command'));
+  return el('div', { class: 'actions' }, btn, ' ', el('code', {}, cmd));
+}
+function setupTable(caption, heads, rows) {
+  return el('table', {}, el('caption', { class: 'sr-only' }, caption),
+    el('thead', {}, el('tr', {}, ...heads.map(([h, num]) => el('th', { scope: 'col', class: num ? 'num' : undefined }, h)))),
+    el('tbody', {}, ...rows));
+}
+function renderSetup(r) {
+  const td = (x, num) => el('td', { class: num ? 'num' : undefined }, x);
+  const unused = r.unused.slice(0, 10);
+  const helper = (h) => {
+    const te = h.te;
+    const compare = h.compare ? (h.compare.enough
+      ? el('p', {}, `Estimated cost per session in this project: ${fmtUsd(h.compare.before.medianUsd)} in the 14 days before you installed it (${h.compare.before.sessions} sessions), ${fmtUsd(h.compare.after.medianUsd)} after (${h.compare.after.sessions} sessions). `,
+        el('span', { class: 'muted' }, 'Estimate at API prices. Other changes in your work also move this number; it does not prove the plugin caused the change.'))
+      : el('p', { class: 'muted' }, `Before and after: not enough sessions yet (${h.compare.before.sessions} before, ${h.compare.after.sessions} after; 5 on each side are needed).`)) : null;
+    return el('div', { class: 'run-item' },
+      el('h4', {}, h.label, h.on ? null : el('span', { class: 'badge' }, 'off')),
+      h.note ? el('p', { class: 'muted' }, h.note) : null,
+      te ? el('p', {}, `Micro-skills: ${te.microskills}. Tool pruning: ${te.toolprune}. Loop guard: ${te.loopguard}. It has seen ${te.sessionsSeen} sessions here, learned ${te.facts} facts, proposed ${te.proposal.length} tools to leave out and applied ${te.applied.length}.`,
+        te.overheadPct != null ? ` Its own overhead: ${te.overheadPct}%.` : '') : null,
+      ...(te?.warnings ?? []).map((w) => el('p', { class: 'warn' }, w)),
+      ...(h.pointers ?? []).map((p) => el('p', { class: 'small' }, p)),
+      h.command ? el('div', {}, el('p', { class: 'small' }, 'Ask Claude Code to review this project. Run this in Claude Code, and paste the evidence below with it:'), copyRow(h.command)) : null,
+      compare);
+  };
+  const helpers = r.helpers.map(helper);
+  const evidence = r.helpers.some((h) => h.command) ? (() => {
+    const btn = el('button', { type: 'button' }, 'Copy evidence');
+    btn.addEventListener('click', (e) => copy(r.evidence, e.currentTarget, 'Copy evidence'));
+    return el('details', {}, el('summary', {}, 'Evidence to paste'), el('pre', { class: 'small' }, r.evidence), btn);
+  })() : null;
+  $('setup-body').replaceChildren(...present(
+    r.claudeNote ? el('p', { class: 'warn' }, r.claudeNote) : null,
+    el('h3', {}, 'Every session'),
+    el('p', {}, el('strong', {}, `About ${r.total.tokens.toLocaleString()} tokens`), ' are added to every session in this project before you type anything.',
+      r.total.unknownPlugins.length ? ` Not known for: ${r.total.unknownPlugins.join(', ')}.` : ''),
+    r.total.top.length ? el('p', { class: 'small' }, `Biggest: ${r.total.top.map((t) => `${t.name} (${t.kind}, ~${t.tokens.toLocaleString()})`).join(', ')}.`) : null,
+    r.mcp.length ? el('p', { class: 'muted' }, 'MCP servers add their tool lists too; that is not counted here. Run /context in Claude Code to see it.') : null,
+    el('h3', {}, 'Not used in 30 days'),
+    unused.length ? el('ul', { class: 'plain' }, ...unused.map((u) => el('li', { class: 'run-item' },
+      el('div', {}, el('strong', {}, u.name), ` (${u.kind}): ${tokText(u.tokens)} every session.`),
+      u.command ? copyRow(u.command) : null,
+      el('div', { class: 'muted' }, u.note)))) : el('p', { class: 'muted' }, 'Everything installed was used in the last 30 days.'),
+    r.unused.length > unused.length ? el('p', { class: 'muted' }, `${r.unused.length - unused.length} more, with less cost: see npx crewroom setup.`) : null,
+    helpers.length ? el('h3', {}, 'Helpers') : null,
+    ...helpers,
+    evidence,
+    el('h3', {}, 'Plugins'),
+    r.plugins.length ? setupTable('Plugins', [['Name'], ['On'], ['Every session', 1], ['Used']],
+      r.plugins.map((p) => el('tr', {}, td(p.name), td(p.on ? 'on' : 'off'), td(p.on ? tokText(p.alwaysOn) : '', 1), td(p.on ? (p.hooks && !p.used ? 'works through hooks' : usedText(p.used)) : '')))) : el('p', { class: 'muted' }, 'No plugins listed.'),
+    el('h3', {}, 'Agents'),
+    r.agents.length ? setupTable('Agents', [['Name'], ['Where'], ['Model'], ['Tools'], ['Can act on its own'], ['Used'], ['Checks']],
+      r.agents.map((a) => el('tr', {}, td(a.name), td(a.scope), td(a.model ?? 'inherit'), td(a.tools ? a.tools.join(', ') : 'all tools (no tools line)'),
+        td(present(['acceptEdits', 'auto', 'bypassPermissions'].includes(a.permissionMode) ? `skips prompts (${a.permissionMode})` : '', a.hooks || a.mcpServers ? 'runs commands' : '', a.memory ? 'can write files (memory)' : '').join('; ') || 'no'),
+        td(usedText(a.used)), td(a.checks.length ? el('ul', { class: 'plain' }, ...a.checks.map((c) => el('li', { class: 'warn' }, c))) : 'none')))) : el('p', { class: 'muted' }, 'This project has no agent files, and there are none in your user folder.'),
+    ...r.pluginAgentChecks.map((a) => el('p', { class: 'warn' }, `${a.name}: ${a.checks.join(' ')}`)),
+    r.builtinAgents.length ? el('p', { class: 'small' }, `Built-in or plugin agents seen here: ${r.builtinAgents.map((b) => b.name).join(', ')}.`) : null,
+    r.skills.length ? el('h3', {}, 'Your skills') : null,
+    r.skills.length ? setupTable('Your skills', [['Name'], ['Where'], ['Every session (estimate)', 1], ['Used']],
+      r.skills.map((s) => el('tr', {}, td(s.name), td(s.scope), td(`~${s.tokens}`, 1), td(usedText(s.used))))) : null,
+    r.mcp.length ? el('h3', {}, 'MCP servers') : null,
+    r.mcp.length ? setupTable('MCP servers', [['Name'], ['Where'], ['Used']],
+      r.mcp.map((m) => el('tr', {}, td(m.name), td(m.scope === 'plugin' ? `plugin ${m.plugin}` : m.scope), td(usedText(m.used))))) : null,
+    el('p', { class: 'muted' }, `Counted: ${r.counted} Token figures for plugins come from claude plugin details; for your own skills and agents they are estimates from their descriptions.`),
+  ));
+}
 
 // ---------- office ----------
 // One room per project with an active session; desks for each lead and working sub-agent.

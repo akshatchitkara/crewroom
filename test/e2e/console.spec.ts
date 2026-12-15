@@ -382,3 +382,36 @@ test('phase 5 part B: a session waiting elsewhere is continued as a copy, never 
   await expect.poll(async () => (await (await request.get('/api/runs')).json()).list.find((r: any) => r.id === copy.id).session).not.toBe(id);
   await hook(request, { session_id: id, hook_event_name: 'UserPromptSubmit', cwd: demo, prompt: 'ok', prompt_id: 'pb2' }); // clears the waiting item for later tests
 });
+
+test('setup: every-session cost, not used, TokenEconomizer, agent checks; no secrets; keyboard and axe', async ({ page, request }) => {
+  const demo = join(tmpdir(), 'crewroom-e2e', 'work', 'demo');
+  const api = await request.get(`/api/setup?project=${encodeURIComponent(demo)}`);
+  expect(api.status()).toBe(200);
+  const body = await api.text();
+  expect(body).not.toContain(FAKE_SECRET);
+  expect(body).not.toContain('PLUGINSECRET');
+  expect((await request.get('/api/setup?project=%2Fetc')).status()).toBe(404); // only folders crewroom has seen
+
+  await page.goto('/');
+  const tab = page.getByRole('tab', { name: 'Setup' });
+  await tab.focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('combobox', { name: 'Project' }).selectOption(demo);
+  const setup = page.locator('#setup-body');
+  await expect(setup).toContainText('tokens are added to every session in this project');
+  // unused-pack was never used here; lens-tools was (its skill), so only unused-pack is offered.
+  const unused = setup.locator('li', { hasText: 'unused-pack' });
+  await expect(unused).toContainText('~1,250 tokens every session');
+  await expect(unused.getByRole('button', { name: 'Copy command' })).toHaveAttribute('data-command', 'claude plugin disable unused-pack@market');
+  await expect(setup.locator('li', { hasText: 'lens-tools (plugin)' })).toHaveCount(0);
+  // TokenEconomizer: its own status, with the pointer to review tool pruning.
+  await expect(setup).toContainText('Tool pruning: propose');
+  await expect(setup).toContainText('/tokeneconomizer:toolprune');
+  await expect(setup).toContainText('catalog is stale');
+  // The project agent: matched by name, with the typo flagged as text.
+  const agent = setup.getByRole('row', { name: /code-reviewer/ });
+  await expect(agent).toContainText('Did you mean "permissionMode"?');
+  await expect(page.locator('body')).not.toContainText(FAKE_SECRET);
+  const results = await new AxeBuilder({ page }).include('#setup').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+  expect(results.violations.map((v) => `${v.id}: ${v.nodes.length}`)).toEqual([]);
+});
