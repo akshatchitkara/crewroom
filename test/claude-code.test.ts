@@ -111,6 +111,12 @@ test('hooks: sub-agent attribution, notifications and malformed payloads', () =>
   assert.deepEqual(e.agent, { id: 'a1', type: 'tester' });
   const [n] = fromHook({ session_id: 's1', hook_event_name: 'Notification', message: 'Claude needs your permission to use Bash' });
   assert.equal(n.needs?.type, 'permission');
+  assert.equal(fromHook({ session_id: 's1', hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'x' })[0].needs?.type, 'permission');
+  assert.equal(fromHook({ session_id: 's1', hook_event_name: 'Notification', notification_type: 'idle_prompt', message: 'x' })[0].needs?.type, 'idle');
+  assert.equal(fromHook({ session_id: 's1', hook_event_name: 'Notification', notification_type: 'elicitation_dialog', message: 'x' })[0].needs?.type, 'question');
+  assert.deepEqual(fromHook({ session_id: 's1', hook_event_name: 'Notification', notification_type: 'auth_success', message: 'Signed in' }), []);
+  const [pr] = fromHook({ session_id: 's1', hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'git push', description: 'Push the branch' } });
+  assert.deepEqual(pr.needs, { type: 'permission', text: 'Allow Bash: Push the branch?' });
   assert.deepEqual(fromHook(null), []);
   assert.deepEqual(fromHook({ hook_event_name: 'PreToolUse' }), []);
 });

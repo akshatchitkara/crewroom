@@ -57,12 +57,27 @@ export function fromHook(payload: unknown): CrewEvent[] {
       }
       return [e];
     }
-    case 'Notification':
     case 'PermissionRequest': {
       const e = base('needs_input', name);
-      const text = typeof p.message === 'string' ? p.message : name === 'PermissionRequest' ? `Allow ${toolName}?` : undefined;
-      const idle = typeof p.notification_type === 'string' ? p.notification_type.includes('idle') : /waiting for your input/i.test(text ?? '');
-      e.needs = { type: idle ? 'idle' : 'permission', text: text ? clip(redact(text), 200) : undefined };
+      const summary = toolName === 'Bash' ? input.description || input.command : files[0];
+      e.needs = { type: 'permission', text: clip(redact(`Allow ${toolName}${typeof summary === 'string' && summary ? `: ${summary}` : ''}?`), 200) };
+      return [e];
+    }
+    case 'Notification': {
+      // Only notifications that mean "waiting on you" go to the inbox; others (auth_success,
+      // quota and plugin notices, ...) are ignored. Without a type, fall back to the message.
+      const text = typeof p.message === 'string' ? p.message : undefined;
+      const kind = typeof p.notification_type === 'string' ? p.notification_type : undefined;
+      const type: 'permission' | 'question' | 'idle' | undefined =
+        kind === undefined
+          ? /waiting for your input/i.test(text ?? '') ? 'idle' : /permission/i.test(text ?? '') ? 'permission' : undefined
+          : kind === 'permission_prompt' ? 'permission'
+          : kind === 'idle_prompt' ? 'idle'
+          : kind === 'elicitation_dialog' || kind === 'elicitation_url_dialog' || kind === 'agent_needs_input' ? 'question'
+          : undefined;
+      if (!type) return [];
+      const e = base('needs_input', name);
+      e.needs = { type, text: text ? clip(redact(text), 200) : undefined };
       return [e];
     }
     case 'UserPromptSubmit': {
