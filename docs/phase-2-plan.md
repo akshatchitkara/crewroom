@@ -71,3 +71,17 @@ The office view shows every active project as its own room, drawn with a real CC
 - Other agent tools (adapters for Codex or Cursor): phase 3.
 - Team builder with drag and drop: phase 4.
 - Starting or stopping agents: a later opt-in phase.
+
+## Acceptance status (15 Dec 2026)
+
+| # | Criterion | Status | Evidence |
+|---|---|---|---|
+| 1 | Rooms per project, agents in the right room within 2 s | Met | e2e "a room per project"; synthetic 8-project scene checked by eye |
+| 2 | Finished agent leaves within 5 s, desk freed | Met | Meta `finished` watch (about 0.1 s, phase 1); walk-out checked mid-walk |
+| 3 | Needs-you bubble in the office and the Inbox together | Met | e2e "needs-you shows in the office and the inbox together" |
+| 4 | Office list passes axe; every agent reachable by keyboard | Met | e2e axe on Office; keyboard and click-through tests |
+| 5 | Package under 1 MB, no `.ts` imports, runs from a clean folder | Met | 84 KB tgz, 0 `.ts` imports, started from an empty folder |
+| 6 | Plugin plus `hooks install`: each event once | Met | e2e "same hook sent twice counts once"; `hooks install` stops when the plugin is enabled |
+| 7 | CI green on macOS, Linux and Windows | Met | Run 49475879793: 27 unit tests on all three, 15 e2e on macOS and Linux |
+
+Still to do, by you: publish 0.1.0 to npm (the first publish is manual), then add the trusted publisher and tag `v0.1.0`.
