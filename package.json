@@ -1,6 +1,6 @@
 {
   "name": "crewroom",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "description": "A local console for Claude Code, Codex CLI and Copilot CLI: live board of sessions and sub-agents, needs-you inbox, API-equivalent spend, wasted-token pointers and a pixel-art office. Nothing leaves your machine.",
   "keywords": [
     "claude-code",
